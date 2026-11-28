@@ -189,11 +189,23 @@ namespace SkyRoof
 
       bool enabled = ctx.Settings.Telemetry.BackgroundDecode;
       DecoderCountLabel.Visible = enabled;
-      if (!enabled) return;
+      if (enabled)
+      {
+        int n = ctx.TelemetryPanel?.RunningDecoderCount ?? 0;
+        DecoderCountLabel.Text = $"    Decoders: {n}";
+        DecoderCountLabel.ToolTipText =
+          "Telemetry decoders running (selected satellite plus in-band background channels). Format searches are counted separately.";
+      }
 
-      int n = ctx.TelemetryPanel?.RunningDecoderCount ?? 0;
-      DecoderCountLabel.Text = $"    Decoders: {n}";
-      DecoderCountLabel.ToolTipText = "Telemetry decoders running (selected satellite plus in-band background channels)";
+      if (DiscoveryCountLabel == null) return;
+      int discoveries = ctx.TelemetryPanel?.DiscoveryDecoderCount ?? 0;
+      bool showDiscovery = discoveries > 0 || ctx.Settings.Telemetry.AutoDetectTelemetry;
+      DiscoveryCountLabel.Visible = showDiscovery;
+      if (!showDiscovery) return;
+
+      DiscoveryCountLabel.Text = $"    Discovery: {discoveries}";
+      DiscoveryCountLabel.ForeColor = Theme.ScaleDiscovery;
+      DiscoveryCountLabel.ToolTipText = "Transmitters whose signal format is being searched";
     }
 
     private void UpdateAvailable_handler(object? sender, EventArgs e)

@@ -139,6 +139,90 @@ namespace SkyRoof.Satellites
       return SupportedModulations.Contains(signalParams.Modulation);
     }
 
+    // SatNOGS modes the telemetry search cannot turn into a pipeline. CW, FM, and SSTV are also excluded
+    // by the callers, but a mode_id is the reliable signal when the free text is vague.
+    private static readonly HashSet<int> UndecodableModeIds = new()
+    {
+      1, 7,          // FM, FMN
+      6,             // CW
+      9, 20,         // USB, LSB
+      17, 45, 53,    // AHRPT, HRPT, LRPT
+      19,            // AM
+      40, 41, 42, 43, // PSK31, PSK63, QPSK31, QPSK63
+      44,            // APT
+      57, 58,        // DSTAR, DUV
+      59,            // CERTO
+      69, 72, 80,    // QPSK, DQPSK, OQPSK
+      76,            // MFSK
+      79,            // OFDM
+      81,            // WSJT
+      83             // LoRa
+    };
+
+    /// <summary>
+    /// True when this downlink is a red settings-gap label and this transmitter is a mode SkyRoof can
+    /// learn (FSK, GFSK, GMSK, AFSK, BPSK, or an unknown row that does not name LoRa, CW, QPSK, and the
+    /// rest). Already-decodable rows, and modes the search cannot succeed on, are false.
+    /// </summary>
+    public static bool IsAutoDiscoverCandidate(SatnogsDbTransmitter? tx)
+    {
+      if (tx?.Satellite == null || tx.downlink_low == null) return false;
+      var onFrequency = tx.Satellite.Transmitters.Where(t => t.downlink_low == tx.downlink_low);
+      if (!FrequencyHasTelemetrySettingsGap(onFrequency)) return false;
+      if (IsNonTelemetryDownlink(tx) || HasCw(tx) || NamesUndecodableMode(tx)) return false;
+
+      var p = Resolve(tx);
+      if (IsTelemetryDecodable(p)) return false;
+      if (p?.Modulation is Modulation.CW or Modulation.FM or Modulation.SSTV or Modulation.QPSK)
+        return false;
+      // an empty or unrecognized row is worth a search unless it is already an SSTV downlink
+      if (p == null || p.Modulation == Modulation.Unknown) return !HasSstv(tx);
+      return SupportedModulations.Contains(p.Modulation);
+    }
+
+    private static bool NamesUndecodableMode(SatnogsDbTransmitter tx)
+    {
+      if (tx.mode_id is int id && UndecodableModeIds.Contains(id)) return true;
+      string s = $"{tx.mode} {tx.DownlinkMode} {tx.description} {tx.gr_sats?.modulation}".ToUpperInvariant();
+      string[] tokens = ["LORA", "OFDM", "MFSK", "OQPSK", "DQPSK", "QPSK", "HRPT", "LRPT", "DSTAR", "D-STAR", "WSJT", "CERTO"];
+      foreach (var token in tokens)
+        if (s.Contains(token, StringComparison.Ordinal)) return true;
+      return false;
+    }
+
+    /// <summary>The demod fields a discovery result replaces. The rest of <paramref name="baseline"/> is kept.</summary>
+    public static SignalParams WithDiscovered(SignalParams baseline, SignalParams found) =>
+      baseline with
+      {
+        Modulation = found.Modulation,
+        Framing = found.Framing,
+        Baud = found.Baud,
+        Deviation = found.ResolvedDeviation ?? found.Deviation
+      };
+
+    /// <summary>
+    /// The co-channel sibling whose own database parameters <paramref name="found"/> reproduces, or null.
+    /// Saving that set onto the row that was searched would file the frames under the wrong transmitter.
+    /// </summary>
+    public static SatnogsDbTransmitter? CoChannelTwin(SatnogsDbSatellite? satellite, SatnogsDbTransmitter? transmitter, SignalParams found)
+    {
+      if (satellite == null || transmitter == null) return null;
+      return satellite.Transmitters.FirstOrDefault(tx =>
+        !ReferenceEquals(tx, transmitter) && tx.downlink_low == transmitter.downlink_low
+        && DescribesSameSignal(Resolve(tx), found));
+    }
+
+    /// <summary>The two sets describe the same signal, after the rounding the override file records.</summary>
+    public static bool DescribesSameSignal(SignalParams? db, SignalParams found)
+    {
+      if (db == null) return false;
+      if (db.Modulation != found.Modulation || db.Framing != found.Framing) return false;
+      if (RoundToStandard(db.ResolvedBaud ?? db.Baud)
+        != RoundToStandard(found.ResolvedBaud ?? found.Baud)) return false;
+      return RoundToStandard(db.ResolvedDeviation ?? db.Deviation)
+        == RoundToStandard(found.ResolvedDeviation ?? found.Deviation);
+    }
+
     /// <summary>
     /// True when this downlink has a digital telemetry row whose resolved params cannot build a pipeline
     /// (unknown baud/framing/modulation, or an unsupported format), and no co-channel sibling that can.

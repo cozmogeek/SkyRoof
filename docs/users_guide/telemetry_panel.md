@@ -26,9 +26,9 @@ is covered separately in [Receive SSTV Images](recevie_sstv.md).
 Some satellites send more than telemetry in their frames, and the panel reconstructs that too, with
 nothing extra to turn on:
 
-- **SSDV images** — still pictures sent as data, either as SSDV packets (HADES-SA, JY1SAT, AO-123) or as raw
-  JPEG fragments (the Geoscan fleet, Lobachevsky, and the Sputnix satellites). See
-  [Receive SSDV Images](receive_ssdv.md);
+- **SSDV images** — still pictures sent as data, either as SSDV packets (HADES-SA, JY1SAT, AO-123), as raw
+  JPEG fragments (the Geoscan fleet, Lobachevsky, and the Sputnix satellites), or as the 100-byte JPEG
+  packets sent by ARICA-2. See [Receive SSDV Images](receive_ssdv.md);
 - **Codec2 voice messages** — short recorded speech compressed to a few hundred bits per second and
   carried in the telemetry frames of HADES-SA. See [Receive CODEC2 Voice Messages](receive_voice.md).
 
@@ -87,7 +87,10 @@ supported transmitter is selected, frames are decoded automatically and appear i
     no parameters have been entered for it yet. Enter them in the Signal Details dialog and decoding
     starts; see [Setting Up Telemetry Decoding](setting_up_telemetry_decoding.md).
 
-- The **tree** on the left lists the decoded passes and frames.
+- The **tree** on the left lists the decoded passes and frames. The filter box above it has
+  **Expand all passes** and **Collapse all passes** beside it. After Collapse all, new frames do not
+  pop the passes open again until you click Expand all. Opening one pass leaves the others collapsed.
+  Picture and voice fragments stay folded either way.
 
 - The **detail pane** on the right shows the contents of the pass or frame selected in the tree.
 
@@ -201,6 +204,8 @@ save are not sent retroactively. Transmitters you have not edited are unaffected
 The frames are grouped by pass. Each top-level node in the tree is one pass of one transmitter,
 labeled with the start time, satellite name, and transmitter description. A pass node is created as
 soon as the first burst is detected and stays grayed out until the first valid frame is decoded.
+When Auto-Detect Telemetry learns the format and saves it, that pass is marked with `**` in front
+of the time. Hover the name, or select the pass, to read that the parameters were saved.
 
 Each child node is a single decoded frame, labeled with the time of arrival, the frame length in
 bytes, and, for AX.25 frames, the source and destination addresses. The newest pass is expanded

@@ -11,6 +11,16 @@ server, and uploading them to the SatNOGS database.
 The outputs are configured on the **Telemetry** page of the [Settings window](settings_window.md)
 (**Tools / Settings**):
 
+- **Auto-Detect Telemetry** — off by default. During a pass, SkyRoof quietly tries to identify a
+  transmitter it cannot decode yet (the red names on the frequency scale) when the mode is one it can
+  learn, such as FSK, GFSK, GMSK, AFSK, or BPSK. LoRa, CW, and the other modes it cannot decode are
+  left alone. The search runs for the selected satellite, and also for other red transmitters in the
+  SDR passband while **Background Decode** is on. While a search is running, that satellite's name
+  is orange on the frequency scale, and the status bar shows how many are running, for example
+  **Discovery: 4**. Those searches are not included in the **Decoders** count. A format that
+  decodes is saved to `transmitters-override.json`. Tuning to another band cancels the search.
+  The Signal Details window does not open.
+
 - **Save to File** — when enabled, every decoded frame is appended to a daily log file in the
   `TelemetryDecodes` subfolder of the [data folder](data_folder.md). The file contains the same
   information that is shown in the panel: the time, satellite, transmitter, frame length and address,

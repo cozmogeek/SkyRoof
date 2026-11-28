@@ -4,6 +4,7 @@ using SkyRoof.Satellites;
 using VE3NEA;
 using VE3NEA.SkyTlm.Audio;
 using VE3NEA.SkyTlm.Core;
+using VE3NEA.SkyTlm.Discovery;
 
 namespace SkyRoof
 {
@@ -25,10 +26,25 @@ namespace SkyRoof
     private readonly object gate = new();
     private readonly Dictionary<string, Channel> channels = new();
     private bool disposed;
+    // band the probes were last reconciled on. A change drops every quiet search; the samples belong to the old one.
+    private string? discoveryBand;
+    // set when the band changes, so the sync that noticed it does not immediately start a search on stale IQ
+    private bool discoveryHold;
 
     internal int ChannelCount
     {
       get { lock (gate) return channels.Count; }
+    }
+
+    // Probe channels that are searching for a format are discovery, so they stay out of the decoder total.
+    internal int DecodingChannelCount
+    {
+      get { lock (gate) return channels.Values.Count(c => c.Discovery == null || !c.Probe); }
+    }
+
+    internal int DiscoveryChannelCount
+    {
+      get { lock (gate) return channels.Values.Count(c => c.Probe && c.Discovery != null); }
     }
 
     /// <summary>
@@ -42,6 +58,21 @@ namespace SkyRoof
       {
         foreach (var channel in channels.Values)
           if (!channel.Probe && channel.Satellite.sat_id == satId && channel.Transmitter.DownlinkLow == frequencyHz)
+            return true;
+      }
+      return false;
+    }
+
+    /// <summary>
+    /// True when a probe on this downlink is searching for the signal format.
+    /// </summary>
+    internal bool IsDiscovering(string satId, long frequencyHz)
+    {
+      lock (gate)
+      {
+        foreach (var channel in channels.Values)
+          if (channel.Probe && channel.Discovery != null
+              && channel.Satellite.sat_id == satId && channel.Transmitter.DownlinkLow == frequencyHz)
             return true;
       }
       return false;
@@ -88,6 +119,8 @@ namespace SkyRoof
     /// <summary>Refresh mix offsets from the latest SGP4 observation (a few times per second).</summary>
     public void TickDoppler()
     {
+      if (!disposed) NoteReceiverBand();
+
       Channel[] snapshot;
       lock (gate)
       {
@@ -114,6 +147,11 @@ namespace SkyRoof
     public void Sync()
     {
       if (disposed) return;
+
+      NoteReceiverBand();
+      // the sync that observed the change only cancels. The next one starts clean searches on the new band.
+      bool skipDiscovery = discoveryHold || !ctx.Settings.Telemetry.AutoDetectTelemetry;
+      if (discoveryHold) discoveryHold = false;
 
       var wanted = ListWanted();
       var wantedIds = new HashSet<string>(wanted.Select(w => w.Tx.uuid));
@@ -155,6 +193,24 @@ namespace SkyRoof
           channels.Add(target.Tx.uuid, channel);
         }
       }
+
+      if (skipDiscovery) CancelAllDiscovery();
+      else AttachAllDiscovery();
+    }
+
+    // Called a few times a second, ahead of the status tick, so a band change stops a search before the next burst.
+    private void NoteReceiverBand()
+    {
+      string band = ctx.FrequencyControl?.ReceiverBandKey() ?? "";
+      if (discoveryBand != null && band != discoveryBand)
+      {
+        bool searching;
+        lock (gate) searching = channels.Values.Any(c => c.Discovery != null);
+        if (searching) Log.Information("Auto telemetry detect cancelled: radio changed bands");
+        CancelAllDiscovery();
+        discoveryHold = true;
+      }
+      discoveryBand = band;
     }
 
     public void Clear()
@@ -194,7 +250,11 @@ namespace SkyRoof
       if (target.Probe)
       {
         if (decoder.Detector != null)
-          decoder.Detector.BurstDecoded += report => NoteProbeBurst(channel, report);
+          decoder.Detector.BurstDecoded += report =>
+          {
+            NoteProbeBurst(channel, report);
+            OfferAutoDiscovery(channel, report);
+          };
       }
       else
         bind(decoder, target.Sat, target.Tx, target.Params, target.Orbit);
@@ -304,6 +364,104 @@ namespace SkyRoof
       if (n == StrongBurstNeed + 1)
         Log.Information("Background telemetry: activity on {Sat} {Tx} ({N} bursts > {Snr:0} dB)",
           channel.Satellite.name, channel.Transmitter.description, n, StrongBurstSnrDb);
+    }
+
+    private void AttachAllDiscovery()
+    {
+      Channel[] snapshot;
+      lock (gate) snapshot = channels.Values.ToArray();
+      foreach (var channel in snapshot) AttachAutoDiscovery(channel);
+    }
+
+    private void CancelAllDiscovery()
+    {
+      Channel[] snapshot;
+      lock (gate) snapshot = channels.Values.ToArray();
+      foreach (var channel in snapshot) channel.CancelDiscovery();
+    }
+
+    private void AttachAutoDiscovery(Channel channel)
+    {
+      if (channel.Discovery != null || channel.DiscoveryDone || !channel.Probe) return;
+      if (!ctx.Settings.Telemetry.AutoDetectTelemetry) return;
+      if (!SignalParamsResolver.IsAutoDiscoverCandidate(channel.Transmitter)) return;
+
+      var baseline = SignalParamsResolver.Resolve(channel.Transmitter)
+        ?? new SignalParams(0, Modulation.Unknown, Framing.Unknown, 48000, null);
+      string satName = $"{channel.Satellite.name} {channel.Transmitter.description}";
+      var options = new DiscoveryOptions
+      {
+        GenesisFamily = satName.Contains("HADES", StringComparison.OrdinalIgnoreCase)
+          || satName.Contains("GENESIS", StringComparison.OrdinalIgnoreCase)
+      };
+      var session = new DiscoverySession(baseline, () => CoChannelOf(channel), options);
+      session.Found += found => OnProbeDiscovered(channel, found);
+      channel.Discovery = session;
+      Log.Information("Auto telemetry detect: {Sat} {Tx}", channel.Satellite.name, channel.Transmitter.description);
+    }
+
+    private static IEnumerable<SignalParams> CoChannelOf(Channel channel)
+    {
+      foreach (var tx in channel.Satellite.Transmitters)
+      {
+        if (ReferenceEquals(tx, channel.Transmitter) || tx.downlink_low != channel.Transmitter.downlink_low) continue;
+        if (SignalParamsResolver.Resolve(tx) is { Baud: > 0 } p) yield return p;
+      }
+    }
+
+    private void OfferAutoDiscovery(Channel channel, StreamingBurstReport report)
+    {
+      if (discoveryHold) return;
+      string band = ctx.FrequencyControl?.ReceiverBandKey() ?? "";
+      if (discoveryBand != null && band != discoveryBand) return;
+      var session = channel.Discovery;
+      if (session == null || !session.IsRunning) return;
+      if (report.Segment is not { Length: > 0 }) return;
+      session.Offer(report);
+    }
+
+    // A checksum-valid find is saved even if the band changed a moment later: the burst was already decoded.
+    // DiscoveryDone keeps a second find, or a find from a session we have since replaced, from writing again.
+    private void OnProbeDiscovered(Channel channel, DiscoveryCandidate found)
+    {
+      void Apply()
+      {
+        // DiscoveryDone, not the session still being installed: a band change may already have dropped it,
+        // and the burst that produced this answer was received before that.
+        if (disposed || channel.DiscoveryDone) return;
+        channel.DiscoveryDone = true;
+
+        var sat = channel.Satellite;
+        var tx = channel.Transmitter;
+        var baseline = SignalParamsResolver.Resolve(tx)
+          ?? new SignalParams(0, Modulation.Unknown, Framing.Unknown, 48000, null);
+        var applied = SignalParamsResolver.WithDiscovered(baseline, found.Params);
+        channel.CancelDiscovery();
+
+        if (SignalParamsResolver.CoChannelTwin(sat, tx, found.Params) is { } twin)
+        {
+          Log.Information("Auto telemetry detect: {Sat} matches {Twin}; left unsaved", sat.name, twin.description);
+          return;
+        }
+
+        RemoveChannel(channel);
+        ctx.TelemetryPanel?.NoteAutoDiscovered(sat, tx, applied, found);
+      }
+
+      var form = ctx.MainForm;
+      if (form == null || form.IsDisposed) return;
+      if (form.InvokeRequired) form.BeginInvoke(Apply);
+      else Apply();
+    }
+
+    private void RemoveChannel(Channel channel)
+    {
+      lock (gate)
+      {
+        if (channels.TryGetValue(channel.Transmitter.uuid, out var current) && ReferenceEquals(current, channel))
+          channels.Remove(channel.Transmitter.uuid);
+      }
+      channel.Dispose();
     }
 
     private static SignalParams ProbeParams(SignalParams? resolved)
@@ -452,6 +610,9 @@ namespace SkyRoof
       public readonly DopplerRateEstimator Doppler = new();
       public readonly bool Probe;
       public int StrongBursts;
+      public DiscoverySession? Discovery;
+      public bool DiscoveryDone;
+      private bool disposedChannel;
 
       public Channel(SatnogsDbSatellite satellite, SatnogsDbTransmitter transmitter, SignalParams signalParams,
         double nominalHz, int orbit, Slicer slicer, TelemetryDecocder decoder, bool probe)
@@ -466,8 +627,18 @@ namespace SkyRoof
         Probe = probe;
       }
 
+      public void CancelDiscovery()
+      {
+        var session = Discovery;
+        Discovery = null;
+        session?.Dispose();
+      }
+
       public void Dispose()
       {
+        CancelDiscovery();
+        if (disposedChannel) return;
+        disposedChannel = true;
         Slicer.Enabled = false;
         Slicer.Dispose();
         Decoder.Purge();

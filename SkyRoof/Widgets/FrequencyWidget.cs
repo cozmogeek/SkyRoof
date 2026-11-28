@@ -540,6 +540,21 @@ namespace SkyRoof
       return ctx.Sdr.Info.Frequency + (band?.LoOffset ?? 0);
     }
 
+    // Identity of the band the receiver is listening on. A change (2 m to 70 cm, or one transverter
+    // band to another) means the samples in flight are no longer the signal a search was started on.
+    internal string ReceiverBandKey()
+    {
+      double rf = GetSdrRfCenter();
+      if (ctx.Settings.Transverter.SdrOffsetEnabled)
+      {
+        var band = ctx.Settings.Transverter.GetSdrBand(rf);
+        if (band != null) return $"x:{band.RfLow}:{band.RfHigh}:{band.LoOffset}";
+      }
+      if (rf <= 0) return "";
+      string name = SatnogsDbTransmitter.GetBandName(rf);
+      return name.Length > 0 ? name : $"mhz:{(long)(rf / 1_000_000)}";
+    }
+
 
 
 

@@ -36,6 +36,8 @@
       treeView1 = new TreeView();
       FilterPanel = new Panel();
       FilterBox = new VE3NEA.TextBoxEx();
+      ExpandAllBtn = new Button();
+      CollapseAllBtn = new Button();
       FilterClearBtn = new Button();
       MenuStrip = new ContextMenuStrip(components);
       richTextBox1 = new RichTextBox();
@@ -123,6 +125,8 @@
       // 
       FilterPanel.Controls.Add(FilterBox);
       FilterPanel.Controls.Add(FilterClearBtn);
+      FilterPanel.Controls.Add(ExpandAllBtn);
+      FilterPanel.Controls.Add(CollapseAllBtn);
       FilterPanel.Dock = DockStyle.Top;
       FilterPanel.Location = new Point(0, 0);
       FilterPanel.Name = "FilterPanel";
@@ -140,6 +144,30 @@
       FilterBox.TabIndex = 0;
       FilterBox.TextChanged += FilterBox_TextChanged;
       FilterBox.KeyDown += FilterBox_KeyDown;
+      // 
+      // ExpandAllBtn
+      // 
+      ExpandAllBtn.Dock = DockStyle.Right;
+      ExpandAllBtn.Location = new Point(173, 2);
+      ExpandAllBtn.Name = "ExpandAllBtn";
+      ExpandAllBtn.Size = new Size(24, 23);
+      ExpandAllBtn.TabIndex = 2;
+      ExpandAllBtn.Text = "↓";
+      ExpandAllBtn.UseVisualStyleBackColor = true;
+      toolTip1.SetToolTip(ExpandAllBtn, "Expand all passes");
+      ExpandAllBtn.Click += ExpandAllBtn_Click;
+      // 
+      // CollapseAllBtn
+      // 
+      CollapseAllBtn.Dock = DockStyle.Right;
+      CollapseAllBtn.Location = new Point(197, 2);
+      CollapseAllBtn.Name = "CollapseAllBtn";
+      CollapseAllBtn.Size = new Size(24, 23);
+      CollapseAllBtn.TabIndex = 3;
+      CollapseAllBtn.Text = "↑";
+      CollapseAllBtn.UseVisualStyleBackColor = true;
+      toolTip1.SetToolTip(CollapseAllBtn, "Collapse all passes");
+      CollapseAllBtn.Click += CollapseAllBtn_Click;
       // 
       // FilterClearBtn
       // 
@@ -352,6 +380,8 @@
     private TreeView treeView1;
     private Panel FilterPanel;
     private VE3NEA.TextBoxEx FilterBox;
+    private Button ExpandAllBtn;
+    private Button CollapseAllBtn;
     private Button FilterClearBtn;
     private RichTextBox richTextBox1;
     private SplitContainer splitContainer1;

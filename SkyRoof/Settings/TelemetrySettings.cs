@@ -30,6 +30,11 @@ namespace SkyRoof
     [DefaultValue(DefaultBackgroundDecoderLimit)]
     public int BackgroundDecoderLimit { get; set; } = DefaultBackgroundDecoderLimit;
 
+    [DisplayName("Auto-Detect Telemetry")]
+    [Description("During a pass of the selected satellite, quietly search for the modulation, baud rate, and framing when that transmitter is shown in red because SkyRoof cannot decode it yet. Other red transmitters in the SDR passband are searched the same way while Background Decode is on. Runs only for modes SkyRoof can learn, such as FSK, GFSK, GMSK, AFSK, and BPSK. Skips modes it cannot decode, such as LoRa and CW. A format that decodes is saved to transmitters-override.json. Changing bands cancels the search. The Signal Details window stays closed.")]
+    [DefaultValue(false)]
+    public bool AutoDetectTelemetry { get; set; }
+
     [DisplayName("Save to File")]
     [Description("Save decoded frames to a file")]
     [DefaultValue(false)]

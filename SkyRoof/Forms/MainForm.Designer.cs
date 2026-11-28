@@ -119,6 +119,7 @@
       NoiseFloorLabel = new ToolStripStatusLabel();
       CpuLoadlabel = new ToolStripStatusLabel();
       DecoderCountLabel = new ToolStripStatusLabel();
+      DiscoveryCountLabel = new ToolStripStatusLabel();
       UpdateLabel = new ToolStripStatusLabel();
       toolTip1 = new VE3NEA.ToolTipEx(components);
       panel4 = new Panel();
@@ -601,7 +602,7 @@
       // StatusStrip
       // 
       StatusStrip.ImageScalingSize = new Size(24, 24);
-      StatusStrip.Items.AddRange(new ToolStripItem[] { toolStripStatusLabel2, SatDataLedLabel, SatDataStatusLabel, SdrLedLabel, SdrStatusLabel, SoundcardLedLabel, SoundcardStatusLabel, SoundcardDropdownBtn, VacLedLabel, VacStatusLabel, RxCatLedLabel, RxCatStatusLabel, TxCatLedLabel, TxCatStatusLabel, IqOutputLedLabel, IqOutputStatusLabel, RotatorLedLabel, RotatorStatusLabel, RotatorDropdownBtn, AutoMonitorLedLabel, AutoMonitorStatusLabel, BgDecodeLedLabel, BgDecodeStatusLabel, NoiseFloorLabel, CpuLoadlabel, DecoderCountLabel, UpdateLabel });
+      StatusStrip.Items.AddRange(new ToolStripItem[] { toolStripStatusLabel2, SatDataLedLabel, SatDataStatusLabel, SdrLedLabel, SdrStatusLabel, SoundcardLedLabel, SoundcardStatusLabel, SoundcardDropdownBtn, VacLedLabel, VacStatusLabel, RxCatLedLabel, RxCatStatusLabel, TxCatLedLabel, TxCatStatusLabel, IqOutputLedLabel, IqOutputStatusLabel, RotatorLedLabel, RotatorStatusLabel, RotatorDropdownBtn, AutoMonitorLedLabel, AutoMonitorStatusLabel, BgDecodeLedLabel, BgDecodeStatusLabel, NoiseFloorLabel, CpuLoadlabel, DecoderCountLabel, DiscoveryCountLabel, UpdateLabel });
       StatusStrip.Location = new Point(0, 926);
       StatusStrip.Name = "StatusStrip";
       StatusStrip.ShowItemToolTips = true;
@@ -889,6 +890,15 @@
       DecoderCountLabel.TextAlign = ContentAlignment.MiddleLeft;
       DecoderCountLabel.Visible = false;
       // 
+      // DiscoveryCountLabel
+      // 
+      DiscoveryCountLabel.DisplayStyle = ToolStripItemDisplayStyle.Text;
+      DiscoveryCountLabel.Name = "DiscoveryCountLabel";
+      DiscoveryCountLabel.Size = new Size(88, 30);
+      DiscoveryCountLabel.Text = "    Discovery: 0";
+      DiscoveryCountLabel.TextAlign = ContentAlignment.MiddleLeft;
+      DiscoveryCountLabel.Visible = false;
+      // 
       // UpdateLabel
       // 
       UpdateLabel.BackColor = Color.Lime;
@@ -991,6 +1001,7 @@
     private ToolStripStatusLabel NoiseFloorLabel;
     private ToolStripStatusLabel CpuLoadlabel;
     private ToolStripStatusLabel DecoderCountLabel;
+    private ToolStripStatusLabel DiscoveryCountLabel;
     private VE3NEA.ToolTipEx toolTip1;
     private ToolStripMenuItem DownloadTleMNU;
     public ToolStripMenuItem TransmittersMNU;

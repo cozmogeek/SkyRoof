@@ -106,9 +106,23 @@ namespace SkyRoof
     private bool RestoringImageSplitter;
 
     // parameter discovery (discover_params_plan.md): the running search and the dialog it reports to. Both
-    // are null unless the operator has pressed Discover; discovery costs nothing when idle.
+    // are null unless a search is running. A search the operator started has a dialog; an automatic one does not.
     private DiscoverySession? Discovery;
     private SignalParamsDialog? ParamsDialog;
+    // the running search was started by Auto-Detect Telemetry. It must not open the Signal Details dialog.
+    private bool AutoDiscovery;
+    // band that search was started on. A different band means the samples are no longer that signal.
+    private string? AutoDiscoveryBand;
+    // skip one status tick after a band change so a burst captured on the old band is not analyzed again
+    private bool DeferAutoRestart;
+    // the search finished the pass without an answer; don't start another until LOS, a new transmitter,
+    // or the setting being turned on again
+    private bool AutoDiscoveryExhausted;
+    private bool AutoDetectEnabled;
+    // bumped whenever a search is stopped, so a late Ended from that search cannot mark a newer one exhausted
+    private int DiscoveryGeneration;
+    // set on the decode thread when an automatic search finds a format, before either UI callback runs
+    private bool AutoSavePending;
     // opening (or last-saved) demod state so Cancel can put the session back even though the dialog's
     // Cancel button closes the form before it can round-trip the combos
     private DialogSession? DialogRevert;
@@ -542,6 +556,9 @@ namespace SkyRoof
       internal int ImageCount = 0;
       internal double MaxSnrDb = double.NaN;
       internal bool HasValidFrame = false;
+      // set when auto-detect saved this pass's format. The tree label is rebuilt from these fields, so the
+      // mark has to live here or the orbit stamp would wipe a prefix written only into the node text.
+      internal bool Discovered;
             // The picture and the voice message this pass's fragments are filed under: the last one opened, which
       // is the one the assemblers are filling — both are single-transfer-at-a-time by construction, so the
       // last node opened and the transfer in progress are the same thing. Kept here rather than found by
@@ -608,6 +625,7 @@ namespace SkyRoof
           }));
         return
           $"Start: {ClockWidget.Stamp(StartTime, "yyyy-MM-dd HH:mm:ss")}\n" +
+          (Discovered ? "Parameters discovered and saved to overrides\n" : "") +
           identity +
           "\n" +
           $"Bursts: {BurstCount}\n" +
@@ -640,6 +658,10 @@ namespace SkyRoof
       SettingsButton.Image = null;
       SettingsButton.Font = ctx.AwesomeFont14;
       SettingsButton.Text = FontAwesomeIcons.Gear;
+      ExpandAllBtn.Font = ctx.AwesomeFont8;
+      ExpandAllBtn.Text = FontAwesomeIcons.AnglesDown;
+      CollapseAllBtn.Font = ctx.AwesomeFont8;
+      CollapseAllBtn.Text = FontAwesomeIcons.AnglesUp;
 
       string path = Path.Combine(Utils.GetUserDataFolder(), "TelemetryRegistry");
       TelemetryRegistry = new TelemetryRegistry(path);
@@ -679,6 +701,7 @@ namespace SkyRoof
       ctx.MainForm.TelemetryMNU.Checked = false;
       ctx.Settings.Telemetry.SplitterDistance = splitContainer1.SplitterDistance;
 
+      StopDiscovery(rebuild: false);
       BackgroundTelemetry.Dispose();
 
       // stop and free the decode pipeline (joins its worker thread and releases native FFTW memory)
@@ -733,6 +756,10 @@ namespace SkyRoof
         UpdateTxStatus();
         return;
       }
+
+      // a search started for the previous transmitter must not keep eating the new one's bursts
+      if (AutoDiscovery) StopDiscovery();
+      AutoDiscoveryExhausted = false;
 
       // while terrestrial the panel holds no selection at all (§4.9): what the selector still points at is
       // not what the radio is tuned to, and copying it here is what would misfile a terrestrial frame.
@@ -1108,9 +1135,19 @@ namespace SkyRoof
     internal void SyncBackgroundTelemetry() => BackgroundTelemetry.Sync();
     internal void StopBackgroundTelemetry() => BackgroundTelemetry.Clear();
     internal int BackgroundDecoderCount => BackgroundTelemetry.ChannelCount;
-    internal int RunningDecoderCount => (Decoder != null ? 1 : 0) + BackgroundDecoderCount;
+    // a detection-only pipeline exists to feed a search, so it counts as discovery rather than a decoder
+    private bool ForegroundDecodes =>
+      Decoder != null && (Decoder.Pipeline != null || Decoder.Sstv != null || Decoder.Fm != null);
+    internal int RunningDecoderCount => (ForegroundDecodes ? 1 : 0) + BackgroundTelemetry.DecodingChannelCount;
+    internal int DiscoveryDecoderCount => (Discovery != null ? 1 : 0) + BackgroundTelemetry.DiscoveryChannelCount;
     internal bool HasBackgroundDecoder(string satId, long frequencyHz) =>
       BackgroundTelemetry.IsDecoding(satId, frequencyHz);
+    internal bool HasDiscoveryDecoder(string satId, long frequencyHz)
+    {
+      var tx = ctx.SatelliteSelector.SelectedTransmitter;
+      if (Discovery != null && tx?.Satellite.sat_id == satId && tx.DownlinkLow == frequencyHz) return true;
+      return BackgroundTelemetry.IsDiscovering(satId, frequencyHz);
+    }
     internal bool HasHeardUnsupportedActivity(string satId, long frequencyHz) =>
       BackgroundTelemetry.HasHeardActivity(satId, frequencyHz);
 
@@ -1288,6 +1325,9 @@ namespace SkyRoof
       DialogRevert = CaptureDialogSession();
       try
       {
+        // the dialog is the operator's search. Stop the quiet one first so the two never share a session,
+        // and do it only after ParamsDialog is set so a status tick cannot start another behind the form.
+        if (AutoDiscovery) StopDiscovery();
         var result = dlg.Open(BuildDialogView(), this);
         if (result != DialogResult.OK && DialogRevert != null)
           RestoreDialogSession(DialogRevert);
@@ -1325,6 +1365,12 @@ namespace SkyRoof
         return;
       }
 
+      StartDiscovery(auto: false);
+    }
+
+    // auto: started by the setting, with no dialog. The same session the Discover button uses.
+    private void StartDiscovery(bool auto)
+    {
       // GENESIS/HADES framing enters the sweep only for that family — the same keyword test the resolver
       // uses, applied to the satellite this transmitter belongs to (§4.3).
       string satName = $"{Satellite?.name} {Transmitter?.description}";
@@ -1339,24 +1385,54 @@ namespace SkyRoof
       // "found nothing". Per session rather than panel state: a set already confirmed by an earlier hand
       // edit is not this search's result.
       bool found = false;
+      int generation = ++DiscoveryGeneration;
+      AutoSavePending = false;
       var session = new DiscoverySession(SignalParams ?? BlankParams, CoChannelParams, options);
       session.Progress += ShowDiscoveryProgress;
-      session.Found += _ => found = true;
+      session.Found += _ =>
+      {
+        found = true;
+        // DiscoveryFound runs later, on the UI thread, and a band change may have cleared AutoDiscovery by then
+        if (auto) AutoSavePending = true;
+      };
       session.Found += DiscoveryFound;
-      session.Ended += () => BeginInvoke(() => ParamsDialog?.ShowDiscoveryEnded(found));
+      session.Ended += () => BeginInvoke(() =>
+      {
+        // a stop bumps the generation, so this is only the search ending on its own
+        if (generation != DiscoveryGeneration) return;
+        ParamsDialog?.ShowDiscoveryEnded(found);
+        if (!ReferenceEquals(Discovery, session)) return;
+        // a find is applied by DiscoveryFound, which also disposes the session. Ending here would drop the save.
+        if (found) return;
+        Discovery = null;
+        AutoDiscovery = false;
+        AutoDiscoveryBand = null;
+        if (auto) AutoDiscoveryExhausted = true;
+        session.Dispose();
+        CreatDestroyPipeline();
+      });
       Discovery = session;
+      AutoDiscovery = auto;
+      AutoDiscoveryBand = auto ? ReceiverBandKey() : null;
+      if (auto)
+        Log.Information("Auto telemetry detect: {Sat} {Tx}", Satellite?.name, Transmitter?.description);
       // build the search its own burst source if this transmitter's decode does not provide one
       CreatDestroyPipeline();
     }
 
-    private void StopDiscovery()
+    private string ReceiverBandKey() => ctx.FrequencyControl?.ReceiverBandKey() ?? "";
+
+    private void StopDiscovery(bool rebuild = true)
     {
+      DiscoveryGeneration++;
+      AutoDiscovery = false;
+      AutoDiscoveryBand = null;
       var session = Discovery;
-      if (session == null) return;
       Discovery = null;
+      if (session == null) return;
       session.Dispose();
       // drop the detection-only pipeline the session was running on, if it had one
-      CreatDestroyPipeline();
+      if (rebuild) CreatDestroyPipeline();
     }
 
     // the satellite has set: end the search and say so. Not a failure — the pass ran out before an answer
@@ -1366,6 +1442,59 @@ namespace SkyRoof
     {
       ParamsDialog?.ShowDiscoveryStopped("search stopped: satellite below horizon");
       StopDiscovery();
+    }
+
+    // The receiver left the band the quiet search was listening on. End it without touching a search the
+    // operator started in the dialog, and hold one tick so the burst already in hand is not fed to a new one.
+    private void CancelAutoDiscoveryForBandChange()
+    {
+      if (!AutoDiscovery) return;
+      if (string.Equals(ReceiverBandKey(), AutoDiscoveryBand, StringComparison.Ordinal)) return;
+      Log.Information("Auto telemetry detect cancelled: radio changed bands");
+      StopDiscovery();
+      DeferAutoRestart = true;
+      AutoDiscoveryExhausted = false;
+    }
+
+    // Start or stop the quiet search for the selected transmitter. Called from the status tick, so a pass
+    // that is up and still red grows a session, and anything else — LOS, a learned format, the setting
+    // off — loses it. The dialog, while it is open, owns the only session.
+    private void SyncAutoDiscovery()
+    {
+      if (ParamsDialog != null) return;
+
+      // turning the setting on is a request to try again, including after a pass that found nothing
+      bool enabled = ctx.Settings.Telemetry.AutoDetectTelemetry;
+      if (enabled && !AutoDetectEnabled) AutoDiscoveryExhausted = false;
+      AutoDetectEnabled = enabled;
+
+      string band = ReceiverBandKey();
+      if (AutoDiscovery && !string.Equals(band, AutoDiscoveryBand, StringComparison.Ordinal))
+      {
+        CancelAutoDiscoveryForBandChange();
+        return;
+      }
+
+      if (DeferAutoRestart)
+      {
+        DeferAutoRestart = false;
+        return;
+      }
+
+      bool want = enabled
+        && !Terrestrial
+        && SatAboveHorizon
+        && !AutoDiscoveryExhausted
+        && SignalParamsResolver.IsAutoDiscoverCandidate(Transmitter);
+
+      if (!want)
+      {
+        if (AutoDiscovery) StopDiscovery();
+        return;
+      }
+
+      if (Discovery != null) return;
+      StartDiscovery(auto: true);
     }
 
     /// <summary>
@@ -1399,6 +1528,14 @@ namespace SkyRoof
     // started never began, and the skipped count is what tells the operator it happened.
     private void OfferToDiscovery(StreamingBurstReport report)
     {
+      // a band change leaves this burst on the wrong signal. Drop it and end the quiet search; the next
+      // status tick starts a fresh one only if the new band is still a pass worth searching.
+      if (AutoDiscovery && !string.Equals(ReceiverBandKey(), AutoDiscoveryBand, StringComparison.Ordinal))
+      {
+        if (!DeferAutoRestart) BeginInvoke(CancelAutoDiscoveryForBandChange);
+        return;
+      }
+
       // a session that has already found its answer ignores the burst, so counting it as taken would leave
       // the line saying "analyzing" over a search that is over
       if (Discovery is not DiscoverySession session || !session.IsRunning) return;
@@ -1438,6 +1575,9 @@ namespace SkyRoof
     {
       BeginInvoke(() =>
       {
+        // taken on the decode thread, so a stop that landed first does not turn an automatic find into a manual one
+        bool auto = AutoSavePending;
+        AutoSavePending = false;
         StopDiscovery();
         // The tier-1 hypotheses are the co-channel siblings' own parameters, so an answer equal to one of
         // them is not saying that this transmitter is described wrongly — it is saying that the wrong
@@ -1451,24 +1591,39 @@ namespace SkyRoof
           ctx.SatelliteSelector.SetSelectedTransmitter(twin);
           if (SignalParams != null)
             ParamsDialog?.Repopulate(BuildDialogView(), $"these are {description}'s parameters — switched to it");
+          else if (auto)
+            Log.Information("Auto telemetry detect: {Sat} matches {Twin}; switched to it", Satellite?.name, description);
           return;
         }
         // the discovered set replaces the demod fields only; the telemetry-format override and the
         // dialog-only fields the search does not touch (AfCarrier, Manchester) are carried through (§6.5).
-        var applied = (SignalParams ?? BlankParams) with
-        {
-          Modulation = found.Params.Modulation,
-          Framing = found.Params.Framing,
-          Baud = found.Params.Baud,
-          Deviation = found.Params.ResolvedDeviation ?? found.Params.Deviation
-        };
+        var applied = SignalParamsResolver.WithDiscovered(SignalParams ?? BlankParams, found.Params);
         foreach (var f in new[] { "Modulation", "Framing", "Baud", "Deviation" }) UserChangedFields.Add(f);
         // a discovered set has already decoded a frame — that is how the search found it — so it is
         // confirmed on arrival: the gear and the field dots go green, not the yellow of an untested edit.
         DemodValidated = true;
         ApplySignalParamsOverride(applied);
         ConfirmingFrames = 0;
+        // a checksum-valid find is the answer. The quiet search writes it down itself; the dialog still
+        // waits for the operator's Save, and for the extra frames that button asks for.
+        if (auto && Transmitter != null)
+        {
+          try
+          {
+            SaveOverrideCore(Transmitter, applied);
+            // the format is known; don't open a second search on the same pass if the label is still red
+            // for a sibling row
+            AutoDiscoveryExhausted = true;
+            Log.Information("Auto telemetry detect saved {Sat} / {Tx}: {Mod} {Framing} {Baud} Bd",
+              Satellite?.name, Transmitter.description, applied.Modulation, applied.Framing, applied.Baud);
+          }
+          catch (Exception ex)
+          {
+            Log.Error(ex, "auto telemetry detect could not save the override");
+          }
+        }
         AddDiscoveryFrames(found);
+        if (auto) NoteDiscoveredPass(CurrentDecode);
         UpdateGearButton();
         UpdateParamsTooltip();
         // the parameters are known now, so the label stops saying "signal parameters unknown" (§4.8)
@@ -1502,25 +1657,8 @@ namespace SkyRoof
     // The co-channel sibling whose own database parameters the answer reproduces, or null (§4.5). Tier 1 of
     // the hypothesis set is exactly those siblings, but a generic tier-2 hypothesis can land on a sibling's
     // values and the conclusion is identical, so the tier is not tested here — only the parameters are.
-    private SatnogsDbTransmitter? CoChannelTwin(SignalParams found)
-    {
-      if (Satellite == null || Transmitter == null) return null;
-      return Satellite.Transmitters.FirstOrDefault(tx =>
-        !ReferenceEquals(tx, Transmitter) && tx.downlink_low == Transmitter.downlink_low
-        && ParamsMatch(SignalParamsResolver.Resolve(tx), found));
-    }
-
-    // the two sets describe the same signal. The rates are compared after the same rounding the operator and
-    // the override file see, because the search measures 9600.83 against a curated 9600.
-    private static bool ParamsMatch(SignalParams? db, SignalParams found)
-    {
-      if (db == null) return false;
-      if (db.Modulation != found.Modulation || db.Framing != found.Framing) return false;
-      if (SignalParamsResolver.RoundToStandard(db.ResolvedBaud ?? db.Baud)
-        != SignalParamsResolver.RoundToStandard(found.ResolvedBaud ?? found.Baud)) return false;
-      return SignalParamsResolver.RoundToStandard(db.ResolvedDeviation ?? db.Deviation)
-        == SignalParamsResolver.RoundToStandard(found.ResolvedDeviation ?? found.Deviation);
-    }
+    private SatnogsDbTransmitter? CoChannelTwin(SignalParams found) =>
+      SignalParamsResolver.CoChannelTwin(Satellite, Transmitter, found);
 
     // Save to overrides: write the parameters on screen into transmitters-override.json, keyed by the
     // transmitter uuid and marked read_only so the shipped defaults never clobber them. The only operator
@@ -1530,10 +1668,7 @@ namespace SkyRoof
       if (ParamsDialog == null || Transmitter == null) return;
       try
       {
-        ctx.SatnogsDb.SaveTransmitterOverride(Transmitter, ParamsDialog.CurrentParams());
-        // the operator has endorsed these parameters, so the frames decoded with them may be published (§4.6)
-        OverrideSaved = true;
-        UpdateUploadHold();
+        SaveOverrideCore(Transmitter, ParamsDialog.CurrentParams());
         // and they are now what Cancel goes back to: a saved set is the recorded truth about this
         // transmitter, so a Cancel after it has nothing to undo (§4.3)
         ParamsDialog.MarkSaved();
@@ -1550,6 +1685,52 @@ namespace SkyRoof
         MessageBox.Show(ParamsDialog, "Could not save the override: " + ex.Message, "Signal Details",
           MessageBoxButtons.OK, MessageBoxIcon.Warning);
       }
+    }
+
+    // Write the proven parameters and let the frequency-scale label drop its red "cannot decode" color.
+    // Throws on failure so the dialog can show it; the quiet search logs and leaves the pass on the
+    // in-memory parameters instead.
+    private void SaveOverrideCore(SatnogsDbTransmitter tx, SignalParams p)
+    {
+      ctx.SatnogsDb.SaveTransmitterOverride(tx, p);
+      // the parameters are endorsed, so frames decoded with them may be published (§4.6)
+      OverrideSaved = true;
+      UpdateUploadHold();
+      ctx.WaterfallPanel?.ScaleControl?.BuildLabels();
+    }
+
+    /// <summary>
+    /// A background probe found a format. Save it against that transmitter and show the frames the search
+    /// decoded. The Signal Details dialog is not opened. Returns false when the file could not be written,
+    /// so the probe may try again on a later pass.
+    /// </summary>
+    internal bool NoteAutoDiscovered(SatnogsDbSatellite sat, SatnogsDbTransmitter tx, SignalParams applied, DiscoveryCandidate found)
+    {
+      try
+      {
+        ctx.SatnogsDb.SaveTransmitterOverride(tx, applied);
+      }
+      catch (Exception ex)
+      {
+        Log.Error(ex, "auto telemetry detect could not save the override");
+        return false;
+      }
+
+      Log.Information("Auto telemetry detect saved {Sat} / {Tx}: {Mod} {Framing} {Baud} Bd",
+        sat.name, tx.description, applied.Modulation, applied.Framing, applied.Baud);
+
+      // not the selected transmitter's decoder, so the gear, the upload hold and the status line stay as they are
+      var snapshot = new DecodeSnapshot(sat, tx, applied, OrbitFor(sat), background: true);
+      foreach (var frame in found.Frames)
+      {
+        ctx.KissServer.SendToAll(frame);
+        AddFrame(frame, snapshot, default);
+      }
+      if (found.Frames.Count > 0) NoteDiscoveredPass(snapshot);
+
+      ctx.WaterfallPanel?.ScaleControl?.BuildLabels();
+      BackgroundTelemetry.Sync();
+      return true;
     }
 
     // package the current params, the available telemetry formats, and the per-field dot state for the dialog
@@ -1791,7 +1972,8 @@ namespace SkyRoof
       // into the detail text. Null on every frame that is not an SSDV packet, the whole raw-JPEG family
       // included, which is why it is not the thing that decides where the leaf is filed.
       var imageCheck = ImageAssemblerFactory.CheckImagePacket(
-        snapshot.SignalParams, snapshot.Satellite?.norad_cat_id, frame);
+          snapshot.SignalParams, snapshot.Satellite?.norad_cat_id, frame)
+        ?? Arica2ImageAssembler.Check(frame);
       string nodeText = $"{ClockWidget.Stamp(DateTime.UtcNow, "HH:mm:ss")}  {frame.Length} bytes  {addr}" +
         DescribeFragmentOutcome(routing, imageCheck);
       var frameNode = new TreeNode(nodeText);
@@ -1898,11 +2080,34 @@ namespace SkyRoof
       if (pass != null) info.MaxElevationDeg = pass.MaxElevation;
 
       string name = sat?.name ?? info.Satellite?.name ?? info.Transmitter?.Satellite?.name ?? "Unknown";
-      string title = $"{ClockWidget.Stamp(info.StartTime, "yyyy-MM-dd HH:mm")} {name}";
-      if (orbit > 0) title += $"  #{orbit}";
-      if (!double.IsNaN(info.MaxElevationDeg)) title += $"  {info.MaxElevationDeg:F0}°";
-      node.Text = title;
+      node.Text = FormatPassTitle(info, name);
       NoteNodeTextChanged(node);
+    }
+
+    // "** " is a display mark only. Pass identity is the TxPassInfo on the node, and the filter matches
+    // the label as a substring, so the prefix is not something later code has to parse back out.
+    private static string FormatPassTitle(TxPassInfo info, string name)
+    {
+      string title = $"{(info.Discovered ? "** " : "")}{ClockWidget.Stamp(info.StartTime, "yyyy-MM-dd HH:mm")} {name}";
+      if (info.Orbit > 0) title += $"  #{info.Orbit}";
+      if (!double.IsNaN(info.MaxElevationDeg)) title += $"  {info.MaxElevationDeg:F0}°";
+      return title;
+    }
+
+    // The pass that received a format auto-detect just saved. The frames are already filed under it.
+    private void NoteDiscoveredPass(DecodeSnapshot? snapshot)
+    {
+      if (snapshot == null) return;
+      var (node, info) = EnsureCurrentPassNode(snapshot);
+      if (info.Discovered) return;
+      info.Discovered = true;
+      string name = info.Transmitter == null
+        ? DescribeTerrestrial(info.TerrestrialHz)
+        : info.Satellite?.name ?? info.Transmitter.Satellite?.name ?? "Unknown";
+      node.Text = FormatPassTitle(info, name);
+      node.ToolTipText = "Signal parameters discovered and saved";
+      NoteNodeTextChanged(node);
+      if (treeView1.SelectedNode == node) richTextBox1.Text = DescribePassSummary(info);
     }
 
     /// <summary>Returns the pass node this snapshot's content belongs to, and its info, creating the node
@@ -1934,14 +2139,12 @@ namespace SkyRoof
       double maxEl = pass?.MaxElevation ?? double.NaN;
       if (orbit <= 0 && pass != null && pass.OrbitNumber > 0) orbit = pass.OrbitNumber;
 
-      string title = snapshot.Transmitter == null ? DescribeTerrestrial(snapshot.TerrestrialHz)
-        : sat?.name ?? snapshot.Transmitter.Satellite.name;
-      if (snapshot.Transmitter != null && orbit > 0) title += $"  #{orbit}";
-      if (!double.IsNaN(maxEl)) title += $"  {maxEl:F0}°";
-      var passNode = new TreeNode($"{ClockWidget.Stamp(DateTime.UtcNow, "yyyy-MM-dd HH:mm")} {title}");
-      if (grayUntilContent) passNode.ForeColor = SystemColors.GrayText;
       var txPassInfo = new TxPassInfo(snapshot.Satellite, snapshot.Transmitter, orbit, snapshot.TerrestrialHz,
         snapshot.SignalParams, maxEl);
+      string name = snapshot.Transmitter == null ? DescribeTerrestrial(snapshot.TerrestrialHz)
+        : sat?.name ?? snapshot.Transmitter.Satellite.name;
+      var passNode = new TreeNode(FormatPassTitle(txPassInfo, name));
+      if (grayUntilContent) passNode.ForeColor = SystemColors.GrayText;
       passNode.Tag = txPassInfo;
       PassRoots.Add(passNode);
       treeView1.Nodes.Add(passNode);
@@ -1977,7 +2180,9 @@ namespace SkyRoof
     /// later, on the first update that gives it content — see <c>ShowSsdvImage</c>.</para></summary>
     private void AddLeaf(TreeNode passNode, TreeNode leaf, bool track = true)
     {
-      bool keepCollapsed = !passNode.IsExpanded && passNode.Nodes.Count > 0 && treeView1.SelectedNode == passNode;
+      // Collapse all asks for the list to stay shut. A later frame must not pop those passes back open.
+      bool keepCollapsed = KeepPassesCollapsed
+        || (!passNode.IsExpanded && passNode.Nodes.Count > 0 && treeView1.SelectedNode == passNode);
       passNode.Nodes.Add(leaf);
       ApplyFilterAfterAdd(leaf);
       if (!keepCollapsed && passNode.TreeView != null) passNode.Expand();
@@ -3021,7 +3226,9 @@ namespace SkyRoof
       // in every header, a raw-JPEG fragment is a byte range and repeats neither.
       info.MergedProduct = format == RawJpegMerge.Format
         ? RawJpegMerge.Build(receptions, format, info.PassProduct.ImageId, info.PassProduct.Source)
-        : SsdvMerge.Build(receptions, format, info.PassProduct.Source);
+        : format == Arica2ImageAssembler.Format
+          ? Arica2ImageAssembler.Combine(receptions, info.PassProduct.ImageId, info.PassProduct.Source)
+          : SsdvMerge.Build(receptions, format, info.PassProduct.Source);
     }
 
     // Rebuild the displayed reconstruction with the entropy repair switched off, from the same receptions
@@ -3388,6 +3595,8 @@ namespace SkyRoof
       // parameters in use and they still worked — but a frame from last week's pass plus one from this one is
       // not "two frames in a row with these parameters", so a Save left unclicked needs two fresh frames.
       // An override already saved is untouched: that is a database correction, not a per-pass finding.
+      // The next pass may try the quiet search again; a search that found nothing does not stick across LOS.
+      if (wasAbove && !SatAboveHorizon) AutoDiscoveryExhausted = false;
       if (wasAbove && !SatAboveHorizon && ConfirmingFrames > 0)
       {
         ConfirmingFrames = 0;
@@ -3412,6 +3621,8 @@ namespace SkyRoof
         UpdateStatusLabel(DescribeUnsupported(), Color.Red);
       else if (!Terrestrial && !SatAboveHorizon) UpdateStatusLabel("satellite below horizon", SystemColors.ControlText);
       else UpdateStatusLabel($"ready to decode{DescribeBranches()}", SystemColors.ControlText);
+
+      SyncAutoDiscovery();
     }
 
     // Name what is actually unsupported about the SELECTED transmitter instead of blaming the telemetry
@@ -3557,6 +3768,35 @@ namespace SkyRoof
     }
 
     private void FilterClearBtn_Click(object? sender, EventArgs e) => FilterBox.Clear();
+
+    // true after Collapse all, until Expand all. One pass the operator opens by hand stays open; the rest
+    // do not spring open when the next frame arrives.
+    private bool KeepPassesCollapsed;
+
+    private void ExpandAllBtn_Click(object? sender, EventArgs e)
+    {
+      KeepPassesCollapsed = false;
+      treeView1.BeginUpdate();
+      try
+      {
+        // one level: the pass opens onto its frames. Picture and voice fragments stay folded.
+        foreach (var root in PassRoots)
+          if (root.TreeView != null) root.Expand();
+      }
+      finally { treeView1.EndUpdate(); }
+    }
+
+    private void CollapseAllBtn_Click(object? sender, EventArgs e)
+    {
+      KeepPassesCollapsed = true;
+      treeView1.BeginUpdate();
+      try
+      {
+        foreach (var root in PassRoots)
+          if (root.TreeView != null) root.Collapse();
+      }
+      finally { treeView1.EndUpdate(); }
+    }
 
     private void ApplyTreeFilter()
     {

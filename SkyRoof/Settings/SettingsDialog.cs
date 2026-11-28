@@ -245,6 +245,12 @@ namespace SkyRoof
         ctx.MainForm.ShowBackgroundTelemetryStatus();
       }
 
+      if (ChangedFields.Contains("SkyRoof.TelemetrySettings.AutoDetectTelemetry"))
+      {
+        ctx.TelemetryPanel?.UpdateTxStatus();
+        ctx.TelemetryPanel?.SyncBackgroundTelemetry();
+      }
+
       if (ChangedFields.Exists(s => s.StartsWith("SkyRoof.AudioSettings.") ||
                                     s.StartsWith("SkyRoof.ModeVolumeSettings.")))
         ctx.MainForm.ApplyAudioSettings();

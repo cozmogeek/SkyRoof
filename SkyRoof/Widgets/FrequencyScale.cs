@@ -19,6 +19,8 @@ namespace SkyRoof
     private readonly Brush AccentBrush = new SolidBrush(Theme.ScaleAccent);
     private readonly Brush BackgroundDecodeBrush = new SolidBrush(Theme.ScaleBackgroundDecode);
     private readonly Brush HeardTelemetryBrush = new SolidBrush(Theme.ScaleHeardTelemetry);
+    private readonly Brush DiscoveryBrush = new SolidBrush(Theme.ScaleDiscovery);
+    private readonly Brush DiscoveryOnSelectionBrush = new SolidBrush(Theme.ScaleDiscoveryOnSelection);
     private readonly Brush UnsupportedTelemetryBrush = new SolidBrush(Theme.ScaleUnsupportedTelemetry);
     private readonly Pen AccentPen = new Pen(Theme.ScaleAccent);
     private Brush BgBrush;
@@ -285,11 +287,15 @@ namespace SkyRoof
 
       // sat name. The selected label sits on that fixed aqua chip, so its text is fixed too -
       // the accent is a blue in either theme and has too little contrast against the chip.
+      // Orange is a discovery search on this downlink (a darker orange on the aqua chip).
       // Green is a live background decoder on this downlink, not every label of the same sat.
       // Yellow is a probe on an unsupported downlink that has heard the satellite transmitting.
       // Red is a telemetry row whose current params cannot build a decoder (override/settings gap).
+      bool discovering = ctx.TelemetryPanel?.HasDiscoveryDecoder(label.Pass.Satellite.sat_id, label.Frequency) == true;
       Brush brush = AccentBrush;
-      if (selected) brush = Brushes.Black; // fixed: on the aqua chip
+      if (discovering && selected) brush = DiscoveryOnSelectionBrush;
+      else if (selected) brush = Brushes.Black; // fixed: on the aqua chip
+      else if (discovering) brush = DiscoveryBrush;
       else if (ctx.TelemetryPanel?.HasBackgroundDecoder(label.Pass.Satellite.sat_id, label.Frequency) == true)
         brush = BackgroundDecodeBrush;
       else if (ctx.TelemetryPanel?.HasHeardUnsupportedActivity(label.Pass.Satellite.sat_id, label.Frequency) == true)
