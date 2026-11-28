@@ -51,6 +51,11 @@ namespace SkyRoof
 
       Sequencer = new(ctx.Settings.User.Call, ctx.Settings.User.Square);
 
+      SplitContainer.SplitterMoved += SplitContainer_SplitterMoved;
+      // Resize runs inside layout, and a SplitterDistance set from there is discarded. Queue the
+      // restore so it runs after the dock pane has its real height.
+      SplitContainer.Resize += (_, _) => QueueRestoreBottomPane();
+
       ApplySettings();
 
       // disable mousewheel on the spinners
@@ -58,9 +63,66 @@ namespace SkyRoof
       TxSpinner.MouseWheel += (o, e) => ((HandledMouseEventArgs)e).Handled = true;
     }
 
+    private bool restoringBottomPane;
+    private bool restoreQueued;
+
     private void Ft4ConsolePanel_Shown(object sender, EventArgs e)
     {
-      SplitContainer.SplitterDistance = ctx.Settings.Ft4Console.SplitterDistance;
+      QueueRestoreBottomPane();
+    }
+
+    private void QueueRestoreBottomPane()
+    {
+      if (restoreQueued || IsDisposed || !IsHandleCreated) return;
+      restoreQueued = true;
+      BeginInvoke(ApplyBottomPaneAfterLayout);
+    }
+
+    // The lower pane is the one the user sized. A stored height that covers the whole console is not a
+    // splitter position — layout reports that before the split exists — so fall back to the designer pane.
+    private void ApplyBottomPaneAfterLayout()
+    {
+      restoreQueued = false;
+      if (IsDisposed || SplitContainer.IsDisposed) return;
+
+      int available = SplitContainer.ClientSize.Height - SplitContainer.SplitterWidth;
+      int minWaterfall = Math.Max(SplitContainer.Panel1MinSize, 80);
+      int maxBottom = available - minWaterfall;
+      if (maxBottom < SplitContainer.Panel2MinSize) return;
+
+      int saved = ctx.Settings.Ft4Console.BottomPaneHeight;
+      if (saved <= SplitContainer.Panel2MinSize || saved > maxBottom)
+        saved = Math.Min(263, maxBottom);
+      saved = Math.Clamp(saved, SplitContainer.Panel2MinSize, maxBottom);
+
+      int distance = available - saved;
+      if (SplitContainer.SplitterDistance == distance) return;
+
+      restoringBottomPane = true;
+      try
+      {
+        // FixedPanel.Panel2 ignores a distance set while it still remembers the previous lower-pane
+        // height. Drop the pin, place the splitter, then pin the lower pane at the height just applied.
+        SplitContainer.FixedPanel = FixedPanel.None;
+        SplitContainer.SplitterDistance = distance;
+        SplitContainer.FixedPanel = FixedPanel.Panel2;
+      }
+      finally
+      {
+        restoringBottomPane = false;
+      }
+    }
+
+    private void SplitContainer_SplitterMoved(object? sender, SplitterEventArgs e)
+    {
+      if (restoringBottomPane || IsDisposed) return;
+      // layout and shutdown move the splitter too, and Panel2 is still the whole console then
+      if (Control.MouseButtons != MouseButtons.Left) return;
+
+      int available = SplitContainer.ClientSize.Height - SplitContainer.SplitterWidth;
+      int bottom = available - e.SplitY;
+      if (bottom <= SplitContainer.Panel2MinSize || e.SplitY < SplitContainer.Panel1MinSize) return;
+      ctx.Settings.Ft4Console.BottomPaneHeight = bottom;
     }
 
     private void Ft4ConsolePanel_FormClosing(object sender, FormClosingEventArgs e)
@@ -68,7 +130,6 @@ namespace SkyRoof
       Log.Information("Closing Ft4ConsolePanel");
       ctx.Ft4ConsolePanel = null;
       ctx.MainForm.Ft4ConsoleMNU.Checked = false;
-      ctx.Settings.Ft4Console.SplitterDistance = SplitContainer.SplitterDistance;
 
       Sender?.Dispose();
       Sender = null;
