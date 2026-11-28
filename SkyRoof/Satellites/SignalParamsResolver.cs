@@ -159,6 +159,28 @@ namespace SkyRoof.Satellites
       83             // LoRa
     };
 
+    // Nominal downlinks shared with a terrestrial service. A checksum-valid frame on one of these is
+    // that service, not the satellite, so automatic discovery must not write it into transmitters-override.json.
+    // A manual Save from Signal Details is unaffected. Match within 500 Hz of the listed channel.
+    private static readonly long[] AutomaticOverrideExcludedHz =
+    [
+      // North American terrestrial APRS. NO-44 lists a backup transmitter on this channel, and a search
+      // there saved ground stations' 1200 baud AFSK as the satellite's format.
+      144_390_000,
+    ];
+
+    /// <summary>
+    /// True when this downlink is on a frequency shared with a terrestrial service. Automatic discovery
+    /// neither searches it nor saves an override for it.
+    /// </summary>
+    public static bool ExcludesAutomaticOverride(SatnogsDbTransmitter? tx)
+    {
+      if (tx?.downlink_low is not long hz) return false;
+      foreach (long excluded in AutomaticOverrideExcludedHz)
+        if (Math.Abs(hz - excluded) <= 500) return true;
+      return false;
+    }
+
     /// <summary>
     /// True when this downlink is a red settings-gap label and this transmitter is a mode SkyRoof can
     /// learn (FSK, GFSK, GMSK, AFSK, BPSK, or an unknown row that does not name LoRa, CW, QPSK, and the
@@ -167,6 +189,7 @@ namespace SkyRoof.Satellites
     public static bool IsAutoDiscoverCandidate(SatnogsDbTransmitter? tx)
     {
       if (tx?.Satellite == null || tx.downlink_low == null) return false;
+      if (ExcludesAutomaticOverride(tx)) return false;
       var onFrequency = tx.Satellite.Transmitters.Where(t => t.downlink_low == tx.downlink_low);
       if (!FrequencyHasTelemetrySettingsGap(onFrequency)) return false;
       if (IsNonTelemetryDownlink(tx) || HasCw(tx) || NamesUndecodableMode(tx)) return false;

@@ -1595,6 +1595,15 @@ namespace SkyRoof
             Log.Information("Auto telemetry detect: {Sat} matches {Twin}; switched to it", Satellite?.name, description);
           return;
         }
+        // a hit on a shared terrestrial channel is the ground service, so it is not this transmitter's format
+        if (auto && SignalParamsResolver.ExcludesAutomaticOverride(Transmitter))
+        {
+          AutoDiscoveryExhausted = true;
+          Log.Information("Auto telemetry detect: {Sat} / {Tx} left unsaved; {Hz} Hz is a shared terrestrial frequency",
+            Satellite?.name, Transmitter?.description, Transmitter?.DownlinkLow);
+          UpdateTxStatus();
+          return;
+        }
         // the discovered set replaces the demod fields only; the telemetry-format override and the
         // dialog-only fields the search does not touch (AfCarrier, Manchester) are carried through (§6.5).
         var applied = SignalParamsResolver.WithDiscovered(SignalParams ?? BlankParams, found.Params);

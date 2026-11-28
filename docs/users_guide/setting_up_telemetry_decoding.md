@@ -18,7 +18,9 @@ The outputs are configured on the **Telemetry** page of the [Settings window](se
   SDR passband while **Background Decode** is on. While a search is running, that satellite's name
   is orange on the frequency scale, and the status bar shows how many are running, for example
   **Discovery: 4**. Those searches are not included in the **Decoders** count. A format that
-  decodes is saved to `transmitters-override.json`. Tuning to another band cancels the search.
+  decodes is saved to `transmitters-override.json`. Frequencies shared with a terrestrial
+  service are left unsaved; 144.390 MHz is the North American APRS channel. Tuning to another
+  band cancels the search.
   The Signal Details window does not open.
 
 - **Save to File** — when enabled, every decoded frame is appended to a daily log file in the

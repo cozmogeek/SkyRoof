@@ -444,6 +444,13 @@ namespace SkyRoof
           return;
         }
 
+        if (SignalParamsResolver.ExcludesAutomaticOverride(tx))
+        {
+          Log.Information("Auto telemetry detect: {Sat} / {Tx} left unsaved; {Hz} Hz is a shared terrestrial frequency",
+            sat.name, tx.description, tx.DownlinkLow);
+          return;
+        }
+
         RemoveChannel(channel);
         ctx.TelemetryPanel?.NoteAutoDiscovered(sat, tx, applied, found);
       }
