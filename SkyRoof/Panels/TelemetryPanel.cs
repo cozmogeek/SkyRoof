@@ -1571,6 +1571,20 @@ namespace SkyRoof
     // A hypothesis decoded. Apply it to the current pass immediately and with no confirmation step: the
     // pass itself is the confirmation and it is free, while a wrong set publishes nothing at all — it
     // simply decodes nothing further, leaving the operator exactly where they already were (§4.5).
+    // A linear code's all-zero word is always valid, so a CRC over it passes. Noise corrected into that
+    // word — the GOMX 1 hit was 222 zero bytes and 23 corrections — is not evidence of the format.
+    internal static bool IsAllZeroDiscovery(DiscoveryCandidate found)
+    {
+      if (found.Frames.Count == 0) return true;
+      foreach (var frame in found.Frames)
+      {
+        if (frame.Bytes == null || frame.Bytes.Length == 0) continue;
+        foreach (byte b in frame.Bytes)
+          if (b != 0) return false;
+      }
+      return true;
+    }
+
     private void DiscoveryFound(DiscoveryCandidate found)
     {
       BeginInvoke(() =>
@@ -1578,6 +1592,16 @@ namespace SkyRoof
         // taken on the decode thread, so a stop that landed first does not turn an automatic find into a manual one
         bool auto = AutoSavePending;
         AutoSavePending = false;
+        if (IsAllZeroDiscovery(found))
+        {
+          int corrections = found.Frames.Count > 0 ? found.Frames[0].CorrectedBits : 0;
+          Log.Information("Auto telemetry detect: {Sat} / {Tx} ignored an all-zero frame ({Corrections} corrections)",
+            Satellite?.name, Transmitter?.description, corrections);
+          bool restart = auto || ParamsDialog != null;
+          StopDiscovery();
+          if (restart) StartDiscovery(auto);
+          return;
+        }
         StopDiscovery();
         // The tier-1 hypotheses are the co-channel siblings' own parameters, so an answer equal to one of
         // them is not saying that this transmitter is described wrongly — it is saying that the wrong

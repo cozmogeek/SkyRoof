@@ -428,11 +428,22 @@ namespace SkyRoof
       {
         // DiscoveryDone, not the session still being installed: a band change may already have dropped it,
         // and the burst that produced this answer was received before that.
-        if (disposed || channel.DiscoveryDone) return;
-        channel.DiscoveryDone = true;
+        if (disposed) return;
 
         var sat = channel.Satellite;
         var tx = channel.Transmitter;
+        if (TelemetryPanel.IsAllZeroDiscovery(found))
+        {
+          int corrections = found.Frames.Count > 0 ? found.Frames[0].CorrectedBits : 0;
+          Log.Information("Auto telemetry detect: {Sat} / {Tx} ignored an all-zero frame ({Corrections} corrections)",
+            sat.name, tx.description, corrections);
+          channel.CancelDiscovery();
+          return;
+        }
+
+        if (channel.DiscoveryDone) return;
+        channel.DiscoveryDone = true;
+
         var baseline = SignalParamsResolver.Resolve(tx)
           ?? new SignalParams(0, Modulation.Unknown, Framing.Unknown, 48000, null);
         var applied = SignalParamsResolver.WithDiscovered(baseline, found.Params);
