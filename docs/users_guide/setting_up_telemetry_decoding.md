@@ -19,8 +19,10 @@ The outputs are configured on the **Telemetry** page of the [Settings window](se
   is orange on the frequency scale, and the status bar shows how many are running, for example
   **Discovery: 4**. Those searches are not included in the **Decoders** count. A format that
   decodes is saved to `transmitters-override.json`. Frequencies shared with a terrestrial
-  service are left unsaved; 144.390 MHz is the North American APRS channel. Tuning to another
-  band cancels the search.
+  service are left unsaved; 144.390 MHz is the North American APRS channel. A find is also
+  left unsaved when another satellite above the horizon has a transmitter on the same frequency
+  with the same modulation and baud, so one bird's traffic is not saved as another's. Tuning to
+  another band cancels the search.
   The Signal Details window does not open.
 
 - **Save to File** — when enabled, every decoded frame is appended to a daily log file in the

@@ -246,6 +246,69 @@ namespace SkyRoof.Satellites
         == RoundToStandard(found.ResolvedDeviation ?? found.Deviation);
     }
 
+    /// <summary>Satellites whose pass is in progress, from either pass engine, without duplicates.</summary>
+    public static List<SatnogsDbSatellite> SatellitesAboveHorizon(params SatellitePasses?[] engines)
+    {
+      var list = new List<SatnogsDbSatellite>();
+      var seen = new HashSet<string>();
+      foreach (var engine in engines)
+      {
+        if (engine == null) continue;
+        foreach (var pass in engine.GetPassesSnapshot())
+        {
+          if (!pass.IsAboveHorizon()) continue;
+          var sat = pass.Satellite;
+          if (sat?.sat_id == null || !seen.Add(sat.sat_id)) continue;
+          list.Add(sat);
+        }
+      }
+      return list;
+    }
+
+    /// <summary>
+    /// A transmitter on a different satellite, currently above the horizon, that could have sent
+    /// <paramref name="found"/> on this downlink. Saving the find onto the searched row would file
+    /// that bird's traffic under the wrong uuid. Modulation and baud must match. A catalog framing
+    /// that is still unknown still matches: SONATE-2's APRS row is AFSK 1200 with no AX.25 token,
+    /// and a search on UOSAT-2's 145.825 listing saved that channel as UOSAT-2's format. A known
+    /// framing or deviation that differs is a different signal, so the find can still be saved.
+    /// </summary>
+    public static SatnogsDbTransmitter? InViewSameSignal(
+      IEnumerable<SatnogsDbSatellite> inView,
+      SatnogsDbSatellite? self,
+      SatnogsDbTransmitter? transmitter,
+      SignalParams found)
+    {
+      if (self == null || transmitter?.downlink_low is not long hz) return null;
+      foreach (var sat in inView)
+      {
+        if (sat.sat_id == self.sat_id) continue;
+        foreach (var tx in sat.Transmitters)
+        {
+          if (tx.type == "Transponder") continue;
+          if (tx.downlink_low is not long other || Math.Abs(other - hz) > 500) continue;
+          if (CouldBeSameSignal(Resolve(tx), found)) return tx;
+        }
+      }
+      return null;
+    }
+
+    // modulation and baud agree, and nothing the catalog does know contradicts the find
+    private static bool CouldBeSameSignal(SignalParams? db, SignalParams found)
+    {
+      if (db == null || db.Modulation == Modulation.Unknown || db.Modulation != found.Modulation)
+        return false;
+      double dbBaud = db.ResolvedBaud ?? db.Baud;
+      double foundBaud = found.ResolvedBaud ?? found.Baud;
+      if (dbBaud <= 0 || RoundToStandard(dbBaud) != RoundToStandard(foundBaud)) return false;
+      if (db.Framing != Framing.Unknown && db.Framing != found.Framing) return false;
+      double? dbDev = db.ResolvedDeviation ?? db.Deviation;
+      double? foundDev = found.ResolvedDeviation ?? found.Deviation;
+      if (dbDev is double d && foundDev is double f && RoundToStandard(d) != RoundToStandard(f))
+        return false;
+      return true;
+    }
+
     /// <summary>
     /// True when this downlink has a digital telemetry row whose resolved params cannot build a pipeline
     /// (unknown baud/framing/modulation, or an unsupported format), and no co-channel sibling that can.
@@ -430,11 +493,14 @@ namespace SkyRoof.Satellites
       // the cached DB — but the list is the weak spot here: it grows whenever gr-satellites adds a custom
       // framing whose SatNOGS description also says AX25. The structural fix is layer-aware resolution
       // (satyaml's framing field outranking the DB free text) rather than one combined string.
+      // "APRS" is an AX.25 UI frame. ISS decodes because its satyaml row says AX.25; SONATE-2's
+      // 145.825 digipeater has no satyaml entry and the catalog text says only "APRS".
       if (!s.Contains("ESEO", StringComparison.OrdinalIgnoreCase) &&
           !s.Contains("YUSAT", StringComparison.OrdinalIgnoreCase) &&
           (s.Contains("AX.25", StringComparison.OrdinalIgnoreCase) ||
            s.Contains("AX25", StringComparison.OrdinalIgnoreCase) ||
-           s.Contains("G3RUH", StringComparison.OrdinalIgnoreCase)))
+           s.Contains("G3RUH", StringComparison.OrdinalIgnoreCase) ||
+           s.Contains("APRS", StringComparison.OrdinalIgnoreCase)))
         return Framing.AX25G3RUH;
 
       // AMSAT-EA GENESIS family (HADES-SA SpinnyONE et al.): SatNOGS labels these "GENESIS FSK"/HADES.

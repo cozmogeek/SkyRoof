@@ -1619,6 +1619,17 @@ namespace SkyRoof
             Log.Information("Auto telemetry detect: {Sat} matches {Twin}; switched to it", Satellite?.name, description);
           return;
         }
+        // another bird above the horizon already lists this modulation and baud here. The frames are
+        // that shared channel, so they are not written onto the row that was searched. A manual Save
+        // from Signal Details is unaffected.
+        if (auto && InViewSameSignal(found.Params) is SatnogsDbTransmitter other)
+        {
+          AutoDiscoveryExhausted = true;
+          Log.Information("Auto telemetry detect: {Sat} / {Tx} left unsaved; matches {OtherSat} / {OtherTx} on {Hz} Hz",
+            Satellite?.name, Transmitter?.description, other.Satellite?.name, other.description, Transmitter?.DownlinkLow);
+          UpdateTxStatus();
+          return;
+        }
         // a hit on a shared terrestrial channel is the ground service, so it is not this transmitter's format
         if (auto && SignalParamsResolver.ExcludesAutomaticOverride(Transmitter))
         {
@@ -1692,6 +1703,12 @@ namespace SkyRoof
     // values and the conclusion is identical, so the tier is not tested here — only the parameters are.
     private SatnogsDbTransmitter? CoChannelTwin(SignalParams found) =>
       SignalParamsResolver.CoChannelTwin(Satellite, Transmitter, found);
+
+    private SatnogsDbTransmitter? InViewSameSignal(SignalParams found)
+    {
+      var inView = SignalParamsResolver.SatellitesAboveHorizon(ctx.HamPasses, ctx.SdrPasses);
+      return SignalParamsResolver.InViewSameSignal(inView, Satellite, Transmitter, found);
+    }
 
     // Save to overrides: write the parameters on screen into transmitters-override.json, keyed by the
     // transmitter uuid and marked read_only so the shipped defaults never clobber them. The only operator

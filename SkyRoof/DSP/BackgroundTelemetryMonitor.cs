@@ -455,6 +455,14 @@ namespace SkyRoof
           return;
         }
 
+        var inView = SignalParamsResolver.SatellitesAboveHorizon(ctx.HamPasses, ctx.SdrPasses);
+        if (SignalParamsResolver.InViewSameSignal(inView, sat, tx, found.Params) is { } other)
+        {
+          Log.Information("Auto telemetry detect: {Sat} / {Tx} left unsaved; matches {OtherSat} / {OtherTx} on {Hz} Hz",
+            sat.name, tx.description, other.Satellite?.name, other.description, tx.DownlinkLow);
+          return;
+        }
+
         if (SignalParamsResolver.ExcludesAutomaticOverride(tx))
         {
           Log.Information("Auto telemetry detect: {Sat} / {Tx} left unsaved; {Hz} Hz is a shared terrestrial frequency",

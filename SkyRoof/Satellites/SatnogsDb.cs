@@ -63,12 +63,16 @@ namespace SkyRoof
 
         foreach (var sat in satellites)
           foreach (var tx in sat.Transmitters)
+          {
             tx.Satellite = sat;
+            // Satellites.json keeps the manual layer from the last time it was saved. The override file is
+            // the source of truth, so a uuid removed from that file must not keep decoding with the old set.
+            tx.manual = null;
+          }
 
         // the override file is live configuration, not a build-time artifact: apply it on every load so a
         // record saved from the Signal Params dialog takes effect at the next start without a database
-        // import (discover_params_plan.md §6.2). ApplyTransmitterOverrides is idempotent, so re-applying
-        // over params already carrying a manual layer from Satellites.json changes nothing.
+        // import (discover_params_plan.md §6.2).
         ApplyTransmitterOverrides();
 
         loaded = SatelliteList.Count > 0;
