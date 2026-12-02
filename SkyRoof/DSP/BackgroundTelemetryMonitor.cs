@@ -307,6 +307,9 @@ namespace SkyRoof
           SignalParams? parameters;
           if (tx != null)
           {
+            // 144.390 MHz is terrestrial APRS. NO-44 lists a backup there; once that row resolved as
+            // AFSK AX.25 the background decoder filed ground stations as the satellite.
+            if (SignalParamsResolver.ExcludesAutomaticOverride(tx)) continue;
             parameters = SignalParamsResolver.Resolve(tx);
             if (!SignalParamsResolver.IsTelemetryDecodable(parameters)) continue;
             sstv = group.Any(SignalParamsResolver.HasSstv);

@@ -64,8 +64,13 @@ namespace SkyRoof
     {
       get
       {
-        if (IsTelemetryDecodable()) return (Transmitter, SignalParams!);
-        return Sibling;
+        // a shared terrestrial channel (144.390 MHz APRS) is not this satellite's downlink. Leaving it
+        // out of the telemetry source means no pipeline, no tree frames, and no SatNOGS upload.
+        if (IsTelemetryDecodable() && !SignalParamsResolver.ExcludesAutomaticOverride(Transmitter))
+          return (Transmitter, SignalParams!);
+        if (Sibling is { } sibling && !SignalParamsResolver.ExcludesAutomaticOverride(sibling.Transmitter))
+          return Sibling;
+        return null;
       }
     }
     private TelemetryDecocder? Decoder;

@@ -160,8 +160,9 @@ namespace SkyRoof.Satellites
     };
 
     // Nominal downlinks shared with a terrestrial service. A checksum-valid frame on one of these is
-    // that service, not the satellite, so automatic discovery must not write it into transmitters-override.json.
-    // A manual Save from Signal Details is unaffected. Match within 500 Hz of the listed channel.
+    // that service, not the satellite. No telemetry decoder is started, and automatic discovery does not
+    // search the channel or write it into transmitters-override.json. A manual Save from Signal Details
+    // is unaffected. Match within 500 Hz of the listed channel.
     private static readonly long[] AutomaticOverrideExcludedHz =
     [
       // North American terrestrial APRS. NO-44 lists a backup transmitter on this channel, and a search
@@ -170,8 +171,8 @@ namespace SkyRoof.Satellites
     ];
 
     /// <summary>
-    /// True when this downlink is on a frequency shared with a terrestrial service. Automatic discovery
-    /// neither searches it nor saves an override for it.
+    /// True when this downlink is on a frequency shared with a terrestrial service. The telemetry
+    /// decoder is not started, and automatic discovery neither searches it nor saves an override for it.
     /// </summary>
     public static bool ExcludesAutomaticOverride(SatnogsDbTransmitter? tx)
     {
