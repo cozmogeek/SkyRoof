@@ -15,7 +15,8 @@ SkyRoof keeps all of its data in the **data folder**.
 
 - **Telemetry.db** - the SQLite database of decoded telemetry used by the
     [Telemetry](telemetry_panel.md) panel. Each frame stores its timestamp, satellite, orbit,
-    elevation, azimuth, raw payload, and the other fields shown in the panel. SSTV, SSDV, and voice
+    elevation, azimuth, whether the rotator was tracking the satellite, the rotator elevation and
+    azimuth, raw payload, and the other fields shown in the panel. SSTV, SSDV, and voice
     files stay in their own folders; the database keeps their metadata and paths;
 
 - **lotw_sat_names.json** - the list of satellite abbreviations accepted by

@@ -4,15 +4,19 @@ using VE3NEA;
 
 namespace SkyRoof
 {
-  // polar sky heatmap of successfully decoded telemetry: hotter where more packets arrived
+  // polar sky heatmap of successfully decoded telemetry: hotter where the SNR was higher
   internal sealed class TelemetrySkyHeatmapForm : Form
   {
     private readonly Panel drawPanel = new();
     private readonly Label statusLabel = new();
-    private List<(double AzimuthDeg, double ElevationDeg)> points = new();
+    private List<(double AzimuthDeg, double ElevationDeg, double SnrDb)> points = new();
+    private List<(DateTime Utc, double AzimuthDeg, double ElevationDeg, double? SnrDb)> passPoints = new();
     private Bitmap? heatmap;
     private int packetCount;
     private int skippedCount;
+    private bool passMode;
+    private double snrMin;
+    private double snrMax;
 
     public TelemetrySkyHeatmapForm()
     {
@@ -39,20 +43,71 @@ namespace SkyRoof
       Controls.Add(statusLabel);
     }
 
-    public void ShowPoints(IReadOnlyList<(double AzimuthDeg, double ElevationDeg)> skyPoints,
-      int visibleFrames, int missingSky)
+    public void ShowPoints(IReadOnlyList<(double AzimuthDeg, double ElevationDeg, double SnrDb)> skyPoints,
+      int visibleFrames, int missingSky, int missingSnr)
     {
+      passMode = false;
+      Text = "Telemetry Sky Map";
       points = skyPoints.ToList();
+      passPoints.Clear();
       packetCount = points.Count;
       skippedCount = missingSky;
+      SetSnrRange(points.Select(p => p.SnrDb));
       heatmap?.Dispose();
       heatmap = packetCount > 0 ? BuildHeatmap(points) : null;
       statusLabel.Text = packetCount == 0
-        ? "No visible frames have both a successful decode and a saved azimuth/elevation."
-        : $"{packetCount} successful packets from the visible telemetry" +
+        ? "No visible frames have a successful decode, a saved azimuth/elevation, and an SNR."
+        : $"{packetCount} successful packets from the visible telemetry, colored by SNR" +
+          SnrRangeText() +
           (missingSky > 0 ? $"; {missingSky} visible frames had no sky position" : "") +
+          (missingSnr > 0 ? $"; {missingSnr} had no SNR" : "") +
           $". {visibleFrames} frames are in the current view.";
       drawPanel.Invalidate();
+    }
+
+    public void ShowPassTrack(string passTitle,
+      IReadOnlyList<(DateTime Utc, double AzimuthDeg, double ElevationDeg, double? SnrDb)> skyPoints, int missingSky)
+    {
+      passMode = true;
+      Text = "Pass Sky Map";
+      passPoints = skyPoints.ToList();
+      points.Clear();
+      packetCount = passPoints.Count;
+      skippedCount = missingSky;
+      SetSnrRange(passPoints.Where(p => p.SnrDb is double).Select(p => p.SnrDb!.Value));
+      heatmap?.Dispose();
+      heatmap = null;
+      int missingSnr = passPoints.Count(p => p.SnrDb == null);
+      statusLabel.Text = packetCount == 0
+        ? $"{passTitle}: no successful packets in this pass have a saved azimuth/elevation."
+        : $"{passTitle}: {packetCount} packets, colored by SNR" + SnrRangeText() +
+          ". Arrows show the direction of travel." +
+          (missingSky > 0 ? $" {missingSky} frames had no sky position." : "") +
+          (missingSnr > 0 ? $" {missingSnr} packets had no SNR." : "");
+      drawPanel.Invalidate();
+    }
+
+    private void SetSnrRange(IEnumerable<double> snrs)
+    {
+      var values = snrs.ToList();
+      if (values.Count == 0)
+      {
+        snrMin = 0;
+        snrMax = 0;
+        return;
+      }
+      snrMin = values.Min();
+      snrMax = values.Max();
+    }
+
+    private string SnrRangeText() =>
+      snrMax > snrMin ? $" ({snrMin:F1} to {snrMax:F1} dB)" :
+      packetCount > 0 ? $" ({snrMin:F1} dB)" : "";
+
+    private float SnrT(double snr)
+    {
+      if (snrMax <= snrMin) return 1;
+      return 0.15f + 0.85f * (float)((snr - snrMin) / (snrMax - snrMin));
     }
 
     protected override void Dispose(bool disposing)
@@ -83,22 +138,36 @@ namespace SkyRoof
       using (var sky = new SolidBrush(Color.FromArgb(16, 22, 38)))
         g.FillEllipse(sky, disk);
 
-      if (heatmap != null)
+      using var ringPen = new Pen(Color.FromArgb(160, 190, 210), 1);
+      void DrawSkyGrid()
       {
-        g.SetClip(disk);
-        g.DrawImage(heatmap, disk);
-        g.ResetClip();
+        g.DrawEllipse(ringPen, disk);
+        for (int el = 30; el <= 60; el += 30)
+        {
+          float r = radius * (1 - el / 90f);
+          g.DrawEllipse(ringPen, center.X - r, center.Y - r, r * 2, r * 2);
+        }
+        g.DrawLine(ringPen, center.X - radius, center.Y, center.X + radius, center.Y);
+        g.DrawLine(ringPen, center.X, center.Y - radius, center.X, center.Y + radius);
       }
 
-      using var ringPen = new Pen(Color.FromArgb(160, 190, 210), 1);
-      g.DrawEllipse(ringPen, disk);
-      for (int el = 30; el <= 60; el += 30)
+      if (passMode)
       {
-        float r = radius * (1 - el / 90f);
-        g.DrawEllipse(ringPen, center.X - r, center.Y - r, r * 2, r * 2);
+        DrawSkyGrid();
+        g.SetClip(disk);
+        DrawPassPackets(g, center, radius);
+        g.ResetClip();
       }
-      g.DrawLine(ringPen, center.X - radius, center.Y, center.X + radius, center.Y);
-      g.DrawLine(ringPen, center.X, center.Y - radius, center.X, center.Y + radius);
+      else
+      {
+        if (heatmap != null)
+        {
+          g.SetClip(disk);
+          g.DrawImage(heatmap, disk);
+          g.ResetClip();
+        }
+        DrawSkyGrid();
+      }
 
       using var labelBrush = new SolidBrush(Color.FromArgb(210, 220, 230));
       g.DrawString("N", Font, labelBrush, center.X - sizeN.Width / 2, center.Y - radius - sizeN.Height - 2);
@@ -109,24 +178,100 @@ namespace SkyRoof
       DrawLegend(g, drawPanel.Width - legendWidth - pad, center.Y - radius, legendWidth, radius * 2);
     }
 
+    private void DrawPassPackets(Graphics g, PointF center, float radius)
+    {
+      if (passPoints.Count == 0) return;
+
+      var xy = new PointF[passPoints.Count];
+      for (int i = 0; i < passPoints.Count; i++)
+        xy[i] = SkyToXY(center, radius, passPoints[i].AzimuthDeg, passPoints[i].ElevationDeg);
+
+      float dot = Math.Max(9f, radius / 28f);
+
+      if (xy.Length > 1)
+      {
+        using var track = new Pen(Color.FromArgb(90, 220, 230, 240), 1.2f);
+        g.DrawLines(track, xy);
+        DrawTrackArrows(g, xy, dot);
+      }
+
+      DrawPassMarker(g, xy[0], Color.Lime, "start", dot);
+      if (xy.Length > 1) DrawPassMarker(g, xy[^1], Color.OrangeRed, "end", dot);
+
+      using var outline = new Pen(Color.FromArgb(220, 8, 10, 16), 1.2f);
+      for (int i = 0; i < xy.Length; i++)
+      {
+        Color color = passPoints[i].SnrDb is double snr
+          ? Color.FromArgb(255, HeatColor(SnrT(snr)))
+          : Color.FromArgb(255, 160, 160, 160);
+        using var brush = new SolidBrush(color);
+        g.FillEllipse(brush, xy[i].X - dot / 2, xy[i].Y - dot / 2, dot, dot);
+        g.DrawEllipse(outline, xy[i].X - dot / 2, xy[i].Y - dot / 2, dot, dot);
+      }
+    }
+
+    private void DrawTrackArrows(Graphics g, PointF[] xy, float dot)
+    {
+      int step = Math.Max(1, xy.Length / 8);
+      using var brush = new SolidBrush(Color.FromArgb(230, 240, 240, 240));
+      float clear = dot * 0.7f + 6f;
+      for (int i = step; i < xy.Length; i += step)
+      {
+        float dx = xy[i].X - xy[i - 1].X;
+        float dy = xy[i].Y - xy[i - 1].Y;
+        float len = MathF.Sqrt(dx * dx + dy * dy);
+        if (len < clear * 2) continue;
+        dx /= len;
+        dy /= len;
+        var tip = new PointF(
+          (xy[i].X + xy[i - 1].X) / 2 + dx * 4,
+          (xy[i].Y + xy[i - 1].Y) / 2 + dy * 4);
+        var left = new PointF(tip.X - dx * 9 - dy * 4.5f, tip.Y - dy * 9 + dx * 4.5f);
+        var right = new PointF(tip.X - dx * 9 + dy * 4.5f, tip.Y - dy * 9 - dx * 4.5f);
+        g.FillPolygon(brush, [tip, left, right]);
+      }
+    }
+
+    private void DrawPassMarker(Graphics g, PointF point, Color color, string label, float dot)
+    {
+      float ring = dot + 8f;
+      using var pen = new Pen(color, 2);
+      g.DrawEllipse(pen, point.X - ring / 2, point.Y - ring / 2, ring, ring);
+      using var brush = new SolidBrush(color);
+      g.DrawString(label, Font, brush, point.X + ring / 2 + 2, point.Y - 8);
+    }
+
+    private static PointF SkyToXY(PointF center, float radius, double azimuthDeg, double elevationDeg)
+    {
+      double az = azimuthDeg % 360;
+      if (az < 0) az += 360;
+      double el = Math.Clamp(elevationDeg, 0, 90);
+      double ro = 1 - el / 90;
+      double phi = Math.PI / 2 - az * Math.PI / 180;
+      return new PointF(
+        center.X + (float)(radius * ro * Math.Cos(phi)),
+        center.Y - (float)(radius * ro * Math.Sin(phi)));
+    }
+
     private void DrawLegend(Graphics g, float x, float y, float width, float height)
     {
       using var bmp = new Bitmap(1, 64);
       for (int i = 0; i < 64; i++)
-        bmp.SetPixel(0, 63 - i, HeatColor(i / 63f));
+        bmp.SetPixel(0, 63 - i, HeatColor(0.15f + 0.85f * i / 63f));
       g.DrawImage(bmp, x, y, width, height);
       using var pen = new Pen(Color.FromArgb(160, 190, 210));
       g.DrawRectangle(pen, x, y, width, height);
       using var brush = new SolidBrush(Color.FromArgb(210, 220, 230));
-      g.DrawString("hot", Font, brush, x - 2, y - 16);
-      g.DrawString("cold", Font, brush, x - 4, y + height + 2);
+      g.DrawString("high", Font, brush, x - 4, y - 16);
+      g.DrawString("low", Font, brush, x - 2, y + height + 2);
     }
 
-    private static Bitmap BuildHeatmap(List<(double AzimuthDeg, double ElevationDeg)> skyPoints)
+    private Bitmap BuildHeatmap(List<(double AzimuthDeg, double ElevationDeg, double SnrDb)> skyPoints)
     {
       const int azBins = 72;
       const int elBins = 36;
-      var bins = new float[azBins, elBins];
+      var snrSum = new float[azBins, elBins];
+      var counts = new float[azBins, elBins];
       foreach (var point in skyPoints)
       {
         double az = point.AzimuthDeg % 360;
@@ -134,15 +279,12 @@ namespace SkyRoof
         double el = Math.Clamp(point.ElevationDeg, 0, 89.999);
         int ia = Math.Min(azBins - 1, (int)(az / 360 * azBins));
         int ie = Math.Min(elBins - 1, (int)(el / 90 * elBins));
-        bins[ia, ie]++;
+        snrSum[ia, ie] += (float)point.SnrDb;
+        counts[ia, ie]++;
       }
 
-      bins = Blur(bins);
-
-      float max = 0;
-      foreach (float v in bins) if (v > max) max = v;
-      if (max <= 0) max = 1;
-      double logMax = Math.Log(1 + max);
+      snrSum = Blur(snrSum);
+      counts = Blur(counts);
 
       const int size = 360;
       var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
@@ -163,9 +305,14 @@ namespace SkyRoof
           double el = (1 - ro) * 90;
           double az = Math.Atan2(dx, dy) * 180 / Math.PI;
           if (az < 0) az += 360;
-          float density = Sample(bins, az, el);
-          float t = (float)(Math.Log(1 + density) / logMax);
-          bmp.SetPixel(x, y, HeatColor(t));
+          float count = Sample(counts, az, el);
+          if (count < 0.02f)
+          {
+            bmp.SetPixel(x, y, Color.FromArgb(0, 16, 22, 38));
+            continue;
+          }
+          float meanSnr = Sample(snrSum, az, el) / count;
+          bmp.SetPixel(x, y, HeatColor(SnrT(meanSnr)));
         }
       }
       return bmp;

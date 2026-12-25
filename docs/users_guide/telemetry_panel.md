@@ -104,10 +104,14 @@ supported transmitter is selected, frames are decoded automatically and appear i
 
 - The **bar-graph button** beside the expand and collapse buttons draws a sky-map heatmap of the
   successfully decoded packets that are currently visible. Each packet is placed by the azimuth and
-  elevation stored with the frame, and a spot on the sky is hotter where more packets arrived. Empty
-  or cold regions are where the antenna sees fewer packets, which can mean a blocked view or weaker
-  reception. Frames imported from older logs often have no azimuth or elevation, so they are left
-  off the map.
+  elevation stored with the frame, and a spot on the sky is hotter where the received SNR was higher.
+  Empty regions are where no packets were decoded, which can mean a blocked view. Cold regions are
+  where packets arrived with a weaker SNR. Frames imported from older logs often have no azimuth,
+  elevation, or SNR, so they are left off the map.
+
+- Right-click a **pass** and choose **Sky heatmap** to draw that pass alone. Each successful packet
+  is a separate dot, colored by its SNR, with arrows along the track so the direction of travel is
+  clear.
 
 - The **detail pane** on the right shows the contents of the pass or frame selected in the tree.
 
@@ -256,9 +260,10 @@ Select a **frame** node to see its full contents:
 - **HEX** — a hex dump of the frame bytes;
 - **RAW** — a hex dump of the full deframed payload, including any AX.25 address bytes that ASCII
   and HEX leave out;
-- **META** — the receive time, orbit number, satellite elevation and azimuth, carrier frequency
-  offset (CFO), signal-to-noise ratio (SNR), CRC check result, and the number of corrected bits and
-  erased bytes from forward error correction.
+- **META** — the receive time, orbit number, satellite elevation and azimuth, whether the antenna
+  rotator was tracking that satellite (`true` or `false`), the rotator’s own elevation and azimuth
+  at receive time (azimuth stored as 0–360°), carrier frequency offset (CFO), signal-to-noise ratio (SNR), CRC check result,
+  and the number of corrected bits and erased bytes from forward error correction.
 
 ## Sharing the Frames
 

@@ -85,6 +85,9 @@ namespace SkyRoof
     public string? SidecarPath;
     public string? MediaMetaJson;
     public bool Imported;
+    public bool? RotatorTracking;
+    public double? RotatorElevationDeg;
+    public double? RotatorAzimuthDeg;
   }
 
   public sealed class TelemetrySatChoice
@@ -207,6 +210,9 @@ CREATE TABLE IF NOT EXISTS entries (
   sidecar_path TEXT,
   media_meta TEXT,
   imported INTEGER,
+  rotator_tracking INTEGER,
+  rotator_elevation REAL,
+  rotator_azimuth REAL,
   FOREIGN KEY(pass_id) REFERENCES passes(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_entries_utc ON entries(utc);
@@ -217,6 +223,22 @@ CREATE INDEX IF NOT EXISTS idx_passes_start ON passes(start_utc);
 CREATE INDEX IF NOT EXISTS idx_passes_sat ON passes(sat_id);
 CREATE INDEX IF NOT EXISTS idx_passes_key ON passes(pass_key);
 ");
+      EnsureColumn("entries", "rotator_tracking", "INTEGER");
+      EnsureColumn("entries", "rotator_elevation", "REAL");
+      EnsureColumn("entries", "rotator_azimuth", "REAL");
+    }
+
+    private void EnsureColumn(string table, string column, string type)
+    {
+      using (var cmd = connection.CreateCommand())
+      {
+        cmd.CommandText = $"PRAGMA table_info({table})";
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+          if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
+            return;
+      }
+      Execute($"ALTER TABLE {table} ADD COLUMN {column} {type}");
     }
 
 
@@ -381,14 +403,14 @@ INSERT INTO entries(
   cfo_hz, snr_db, crc, crc_valid, fcs, corrected_bits, erased_bytes, frame_note, burst_index, time_seconds,
   soft_bit_offset, soft_bit_end, frame_framing, modulation, framing, baud, deviation_hz, af_carrier_hz,
   manchester, differential, telemetry_format, decoded_fields, fragment_outcome, node_text, detail_text,
-  file_path, sidecar_path, media_meta, imported)
+  file_path, sidecar_path, media_meta, imported, rotator_tracking, rotator_elevation, rotator_azimuth)
 VALUES(
   $pass, $parent, $kind, $utc, $sat, $norad, $name, $uuid, $tx, $orbit,
   $el, $az, $hz, $len, $addr, $addrlen, $raw, $payload, $hex, $ascii,
   $cfo, $snr, $crc, $crcvalid, $fcs, $corr, $erase, $note, $burst, $tsec,
   $sbo, $sbe, $fframing, $mod, $framing, $baud, $dev, $af,
   $man, $diff, $fmt, $fields, $frag, $node, $detail,
-  $file, $sidecar, $meta, $imported);
+  $file, $sidecar, $meta, $imported, $track, $rotel, $rotaz);
 SELECT last_insert_rowid();";
         BindEntry(cmd, entry);
         entry.Id = Convert.ToInt64(cmd.ExecuteScalar());
@@ -410,7 +432,8 @@ UPDATE entries SET pass_id=$pass, parent_id=$parent, kind=$kind, utc=$utc, sat_i
   time_seconds=$tsec, soft_bit_offset=$sbo, soft_bit_end=$sbe, frame_framing=$fframing, modulation=$mod,
   framing=$framing, baud=$baud, deviation_hz=$dev, af_carrier_hz=$af, manchester=$man, differential=$diff,
   telemetry_format=$fmt, decoded_fields=$fields, fragment_outcome=$frag, node_text=$node, detail_text=$detail,
-  file_path=$file, sidecar_path=$sidecar, media_meta=$meta, imported=$imported
+  file_path=$file, sidecar_path=$sidecar, media_meta=$meta, imported=$imported,
+  rotator_tracking=$track, rotator_elevation=$rotel, rotator_azimuth=$rotaz
 WHERE id=$id";
         BindEntry(cmd, entry);
         cmd.Parameters.AddWithValue("$id", entry.Id);
@@ -429,7 +452,7 @@ SELECT id, pass_id, parent_id, kind, utc, sat_id, norad, sat_name, transmitter_u
   cfo_hz, snr_db, crc, crc_valid, fcs, corrected_bits, erased_bytes, frame_note, burst_index, time_seconds,
   soft_bit_offset, soft_bit_end, frame_framing, modulation, framing, baud, deviation_hz, af_carrier_hz,
   manchester, differential, telemetry_format, decoded_fields, fragment_outcome, node_text, detail_text,
-  file_path, sidecar_path, media_meta, imported
+  file_path, sidecar_path, media_meta, imported, rotator_tracking, rotator_elevation, rotator_azimuth
 FROM entries
 WHERE ($since IS NULL OR utc >= $since)
   AND ($sat IS NULL OR sat_id = $sat OR ($sat = 'terrestrial' AND (sat_id IS NULL OR sat_id = '')))
@@ -467,21 +490,21 @@ ORDER BY utc, id";
     }
 
     // frame sky positions for the telemetry heatmap. CRC and coordinates are filtered by the panel
-    public List<(long Id, double? AzimuthDeg, double? ElevationDeg, int? CrcValid, string? Crc)> LoadFrameSkyInfo(
-      DateTime? sinceUtc, string? satKey)
+    public List<(long Id, double? AzimuthDeg, double? ElevationDeg, int? CrcValid, string? Crc, double? SnrDb)>
+      LoadFrameSkyInfo(DateTime? sinceUtc, string? satKey)
     {
       lock (gate)
       {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = @"
-SELECT id, azimuth, elevation, crc_valid, crc
+SELECT id, azimuth, elevation, crc_valid, crc, snr_db
 FROM entries
 WHERE kind = 'frame'
   AND ($since IS NULL OR utc >= $since)
   AND ($sat IS NULL OR sat_id = $sat OR ($sat = 'terrestrial' AND (sat_id IS NULL OR sat_id = '')))";
         cmd.Parameters.AddWithValue("$since", sinceUtc is DateTime t ? Iso(t) : (object)DBNull.Value);
         cmd.Parameters.AddWithValue("$sat", (object?)satKey ?? DBNull.Value);
-        var list = new List<(long, double?, double?, int?, string?)>();
+        var list = new List<(long, double?, double?, int?, string?, double?)>();
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
@@ -490,7 +513,37 @@ WHERE kind = 'frame'
             reader.IsDBNull(1) ? null : reader.GetDouble(1),
             reader.IsDBNull(2) ? null : reader.GetDouble(2),
             reader.IsDBNull(3) ? null : reader.GetInt32(3),
-            reader.IsDBNull(4) ? null : reader.GetString(4)));
+            reader.IsDBNull(4) ? null : reader.GetString(4),
+            reader.IsDBNull(5) ? null : reader.GetDouble(5)));
+        }
+        return list;
+      }
+    }
+
+    public List<(long Id, DateTime Utc, double? AzimuthDeg, double? ElevationDeg, int? CrcValid, string? Crc, double? SnrDb)>
+      LoadPassFrameSkyInfo(long passId)
+    {
+      lock (gate)
+      {
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+SELECT id, utc, azimuth, elevation, crc_valid, crc, snr_db
+FROM entries
+WHERE kind = 'frame' AND pass_id = $pass
+ORDER BY utc, id";
+        cmd.Parameters.AddWithValue("$pass", passId);
+        var list = new List<(long, DateTime, double?, double?, int?, string?, double?)>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+          list.Add((
+            reader.GetInt64(0),
+            ParseUtc(reader.GetString(1)),
+            reader.IsDBNull(2) ? null : reader.GetDouble(2),
+            reader.IsDBNull(3) ? null : reader.GetDouble(3),
+            reader.IsDBNull(4) ? null : reader.GetInt32(4),
+            reader.IsDBNull(5) ? null : reader.GetString(5),
+            reader.IsDBNull(6) ? null : reader.GetDouble(6)));
         }
         return list;
       }
@@ -531,7 +584,7 @@ SELECT id, pass_id, parent_id, kind, utc, sat_id, norad, sat_name, transmitter_u
   cfo_hz, snr_db, crc, crc_valid, fcs, corrected_bits, erased_bytes, frame_note, burst_index, time_seconds,
   soft_bit_offset, soft_bit_end, frame_framing, modulation, framing, baud, deviation_hz, af_carrier_hz,
   manchester, differential, telemetry_format, decoded_fields, fragment_outcome, node_text, detail_text,
-  file_path, sidecar_path, media_meta, imported
+  file_path, sidecar_path, media_meta, imported, rotator_tracking, rotator_elevation, rotator_azimuth
 FROM entries WHERE id=$id";
         cmd.Parameters.AddWithValue("$id", id);
         using var reader = cmd.ExecuteReader();
@@ -630,7 +683,7 @@ SELECT id, pass_id, parent_id, kind, utc, sat_id, norad, sat_name, transmitter_u
   cfo_hz, snr_db, crc, crc_valid, fcs, corrected_bits, erased_bytes, frame_note, burst_index, time_seconds,
   soft_bit_offset, soft_bit_end, frame_framing, modulation, framing, baud, deviation_hz, af_carrier_hz,
   manchester, differential, telemetry_format, decoded_fields, fragment_outcome, node_text, detail_text,
-  file_path, sidecar_path, media_meta, imported
+  file_path, sidecar_path, media_meta, imported, rotator_tracking, rotator_elevation, rotator_azimuth
 FROM entries WHERE pass_id=$id";
         cmd.Parameters.AddWithValue("$id", passId);
         var list = new List<TelemetryEntryRecord>();
@@ -729,7 +782,7 @@ SELECT id, pass_id, parent_id, kind, utc, sat_id, norad, sat_name, transmitter_u
   cfo_hz, snr_db, crc, crc_valid, fcs, corrected_bits, erased_bytes, frame_note, burst_index, time_seconds,
   soft_bit_offset, soft_bit_end, frame_framing, modulation, framing, baud, deviation_hz, af_carrier_hz,
   manchester, differential, telemetry_format, decoded_fields, fragment_outcome, node_text, detail_text,
-  file_path, sidecar_path, media_meta, imported
+  file_path, sidecar_path, media_meta, imported, rotator_tracking, rotator_elevation, rotator_azimuth
 FROM entries WHERE id=$id";
       cmd.Parameters.AddWithValue("$id", id);
       using var reader = cmd.ExecuteReader();
@@ -849,6 +902,9 @@ FROM entries WHERE id=$id";
       cmd.Parameters.AddWithValue("$sidecar", (object?)e.SidecarPath ?? DBNull.Value);
       cmd.Parameters.AddWithValue("$meta", (object?)e.MediaMetaJson ?? DBNull.Value);
       cmd.Parameters.AddWithValue("$imported", e.Imported ? 1 : 0);
+      cmd.Parameters.AddWithValue("$track", e.RotatorTracking is bool tracking ? (tracking ? 1 : 0) : DBNull.Value);
+      cmd.Parameters.AddWithValue("$rotel", (object?)e.RotatorElevationDeg ?? DBNull.Value);
+      cmd.Parameters.AddWithValue("$rotaz", (object?)e.RotatorAzimuthDeg ?? DBNull.Value);
     }
 
     private static TelemetryPassRecord ReadPass(SqliteDataReader r) => new()
@@ -923,7 +979,10 @@ FROM entries WHERE id=$id";
         FilePath = r.IsDBNull(46) ? null : r.GetString(46),
         SidecarPath = r.IsDBNull(47) ? null : r.GetString(47),
         MediaMetaJson = r.IsDBNull(48) ? null : r.GetString(48),
-        Imported = !r.IsDBNull(49) && r.GetInt32(49) != 0
+        Imported = !r.IsDBNull(49) && r.GetInt32(49) != 0,
+        RotatorTracking = r.FieldCount > 50 && !r.IsDBNull(50) ? r.GetInt32(50) != 0 : null,
+        RotatorElevationDeg = r.FieldCount > 51 && !r.IsDBNull(51) ? r.GetDouble(51) : null,
+        RotatorAzimuthDeg = r.FieldCount > 52 && !r.IsDBNull(52) ? r.GetDouble(52) : null
       };
     }
 

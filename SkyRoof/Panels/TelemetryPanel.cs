@@ -729,6 +729,7 @@ namespace SkyRoof
     {
       Log.Information("Closing TelemetryPanel");
       SkyHeatmapForm?.Close();
+      PassHeatmapForm?.Close();
       ctx.TelemetryPanel = null;
       ctx.MainForm.TelemetryMNU.Checked = false;
       ctx.Settings.Telemetry.SplitterDistance = splitContainer1.SplitterDistance;
@@ -2415,6 +2416,8 @@ namespace SkyRoof
         (snapshot.Orbit > 0 ? $"  Orbit: {snapshot.Orbit}\n" : "") +
         (obs.Elevation is double el ? $"  Elevation: {el:F1}°\n" : "") +
         (obs.Azimuth is double az ? $"  Azimuth: {az:F1}°\n" : "") +
+        $"  Rotator tracking: {RotatorWasTracking(snapshot.Satellite ?? snapshot.Transmitter?.Satellite).ToString().ToLowerInvariant()}\n" +
+        DescribeRotatorPosition() +
         $"  Bytes: {frame.Length}\n" +
         $"  CFO: {frame.CfoHz:F1} Hz\n" +
         $"  SNR: {frame.SnrDb:F1} dB\n" +

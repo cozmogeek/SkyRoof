@@ -144,6 +144,16 @@ namespace SkyRoof
     // single source of truth used by auto-selection instead of a shadow flag
     public bool IsTracking => engine != null && TrackCheckbox.Checked;
 
+    // true when the rotator is connected, tracking is on, and the path is this satellite
+    public bool IsTrackingSatellite(SatnogsDbSatellite? satellite)
+    {
+      if (satellite == null || !IsRunning() || !IsTracking) return false;
+      var tracked = Path?.Satellite;
+      if (tracked == null) return false;
+      if (!string.IsNullOrEmpty(satellite.sat_id) && satellite.sat_id == tracked.sat_id) return true;
+      return satellite.norad_cat_id > 0 && satellite.norad_cat_id == tracked.norad_cat_id;
+    }
+
     public void RotateTo(Bearing? bearing)
     {
       if (engine == null || bearing == null) return;

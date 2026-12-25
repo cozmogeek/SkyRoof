@@ -19,6 +19,7 @@ namespace SkyRoof
     private bool RestoringView;
     private int InsertsSinceMaintenance;
     private TelemetrySkyHeatmapForm? SkyHeatmapForm;
+    private TelemetrySkyHeatmapForm? PassHeatmapForm;
 
     private sealed class RestoredImageInfo : IImageNodeInfo
     {
@@ -292,23 +293,29 @@ namespace SkyRoof
     private void ShowSkyHeatmap()
     {
       var visible = CollectVisibleFrameIds();
-      var points = new List<(double AzimuthDeg, double ElevationDeg)>();
+      var points = new List<(double AzimuthDeg, double ElevationDeg, double SnrDb)>();
       int visibleFrames = 0;
       int missingSky = 0;
+      int missingSnr = 0;
       foreach (var row in TelemetryDb!.LoadFrameSkyInfo(ViewSinceUtc(), ViewSatKey()))
       {
         if (!visible.Contains(row.Id)) continue;
         visibleFrames++;
         if (!IsSuccessfulFrame(row.CrcValid, row.Crc)) continue;
         if (row.AzimuthDeg is double az && row.ElevationDeg is double el && el >= 0 && el <= 90)
-          points.Add((az, el));
+        {
+          if (row.SnrDb is double snr && !double.IsNaN(snr))
+            points.Add((az, el, snr));
+          else
+            missingSnr++;
+        }
         else
           missingSky++;
       }
 
       if (SkyHeatmapForm == null || SkyHeatmapForm.IsDisposed)
         SkyHeatmapForm = new TelemetrySkyHeatmapForm();
-      SkyHeatmapForm.ShowPoints(points, visibleFrames, missingSky);
+      SkyHeatmapForm.ShowPoints(points, visibleFrames, missingSky, missingSnr);
       if (!SkyHeatmapForm.Visible) SkyHeatmapForm.Show(this);
       else SkyHeatmapForm.BringToFront();
     }
@@ -560,6 +567,9 @@ namespace SkyRoof
         (entry.Orbit > 0 ? $"  Orbit: {entry.Orbit}\n" : "") +
         (entry.ElevationDeg is double el ? $"  Elevation: {el:F1}°\n" : "") +
         (entry.AzimuthDeg is double az ? $"  Azimuth: {az:F1}°\n" : "") +
+        (entry.RotatorTracking is bool tracking ? $"  Rotator tracking: {tracking.ToString().ToLowerInvariant()}\n" : "") +
+        (entry.RotatorElevationDeg is double rotEl ? $"  Rotator elevation: {rotEl:F1}°\n" : "") +
+        (entry.RotatorAzimuthDeg is double rotAz ? $"  Rotator azimuth: {NormalizeAzimuthDeg(rotAz):F1}°\n" : "") +
         $"  Bytes: {entry.ByteLength ?? raw.Length}\n" +
         (entry.CfoHz is double cfo ? $"  CFO: {cfo:F1} Hz\n" : "") +
         (entry.SnrDb is double snr ? $"  SNR: {snr:F1} dB\n" : "") +
@@ -582,9 +592,72 @@ namespace SkyRoof
 
     private string StoredFrameDetail(TelemetryEntryRecord entry)
     {
-      if (!string.IsNullOrEmpty(entry.DetailText)) return entry.DetailText;
-      var full = TelemetryDb?.GetEntry(entry.Id) ?? entry;
-      return BuildStoredFrameText(full);
+      var full = entry.RotatorTracking != null || entry.RotatorAzimuthDeg != null || string.IsNullOrEmpty(entry.DetailText)
+        ? entry
+        : TelemetryDb?.GetEntry(entry.Id) ?? entry;
+      string text = !string.IsNullOrEmpty(full.DetailText) ? full.DetailText : BuildStoredFrameText(full);
+      return NormalizeDisplayedRotatorAzimuth(WithRotatorMeta(text, full));
+    }
+
+    private static string NormalizeDisplayedRotatorAzimuth(string text)
+    {
+      const string prefix = "  Rotator azimuth: ";
+      int at = text.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
+      if (at < 0) return text;
+      int start = at + prefix.Length;
+      int end = text.IndexOf('°', start);
+      if (end < 0) return text;
+      if (!double.TryParse(text[start..end], System.Globalization.NumberStyles.Float,
+        System.Globalization.CultureInfo.InvariantCulture, out double az))
+        return text;
+      return text[..start] + $"{NormalizeAzimuthDeg(az):F1}" + text[end..];
+    }
+
+    private static string WithRotatorMeta(string text, TelemetryEntryRecord entry)
+    {
+      var lines = new List<string>();
+      if (entry.RotatorTracking is bool tracking
+        && !text.Contains("Rotator tracking:", StringComparison.OrdinalIgnoreCase))
+        lines.Add($"  Rotator tracking: {tracking.ToString().ToLowerInvariant()}");
+      if (entry.RotatorElevationDeg is double rotEl
+        && !text.Contains("Rotator elevation:", StringComparison.OrdinalIgnoreCase))
+        lines.Add($"  Rotator elevation: {rotEl:F1}°");
+      if (entry.RotatorAzimuthDeg is double rotAz
+        && !text.Contains("Rotator azimuth:", StringComparison.OrdinalIgnoreCase))
+        lines.Add($"  Rotator azimuth: {NormalizeAzimuthDeg(rotAz):F1}°");
+      if (lines.Count == 0) return text;
+
+      string block = string.Join("\n", lines) + "\n";
+      int meta = text.IndexOf("META:\n", StringComparison.Ordinal);
+      if (meta < 0) return text.TrimEnd() + "\n" + block;
+      int insert = text.IndexOf('\n', meta + 6);
+      if (insert < 0) return text + block;
+      return text.Insert(insert + 1, block);
+    }
+
+    private bool RotatorWasTracking(SatnogsDbSatellite? sat) =>
+      ctx.RotatorControl?.IsTrackingSatellite(sat) == true;
+
+    private (double? Elevation, double? Azimuth) RotatorPositionNow()
+    {
+      var rotator = ctx.RotatorControl;
+      if (rotator == null || !rotator.IsRunning() || rotator.AntBearing == null) return (null, null);
+      return (rotator.AntBearing.ElDeg, NormalizeAzimuthDeg(rotator.AntBearing.AzDeg));
+    }
+
+    // rotators that travel past north report azimuth as a negative angle; store and show 0-360
+    private static double NormalizeAzimuthDeg(double azimuthDeg)
+    {
+      azimuthDeg %= 360;
+      if (azimuthDeg < 0) azimuthDeg += 360;
+      return azimuthDeg;
+    }
+
+    private string DescribeRotatorPosition()
+    {
+      var pos = RotatorPositionNow();
+      return (pos.Elevation is double el ? $"  Rotator elevation: {el:F1}°\n" : "") +
+        (pos.Azimuth is double az ? $"  Rotator azimuth: {az:F1}°\n" : "");
     }
 
     private void EnsureStoredNodeReady(TreeNode node)
@@ -688,6 +761,9 @@ namespace SkyRoof
         Orbit = pass.Orbit,
         ElevationDeg = obs.Elevation,
         AzimuthDeg = obs.Azimuth,
+        RotatorTracking = RotatorWasTracking(sat),
+        RotatorElevationDeg = RotatorPositionNow().Elevation,
+        RotatorAzimuthDeg = RotatorPositionNow().Azimuth,
         TerrestrialHz = snapshot.TerrestrialHz,
         ByteLength = frame.Length,
         Address = string.IsNullOrEmpty(addr) ? null : addr,
@@ -750,6 +826,9 @@ namespace SkyRoof
         Orbit = pass.Orbit,
         ElevationDeg = obs.Elevation,
         AzimuthDeg = obs.Azimuth,
+        RotatorTracking = RotatorWasTracking(sat),
+        RotatorElevationDeg = RotatorPositionNow().Elevation,
+        RotatorAzimuthDeg = RotatorPositionNow().Azimuth,
         TerrestrialHz = snapshot.TerrestrialHz,
         NodeText = node.Text,
         DetailText = detail,
@@ -779,7 +858,39 @@ namespace SkyRoof
     // ----------------------------------------------------------------------------------------------------
     private void MenuStrip_Opening(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+      bool isPass = treeView1.SelectedNode?.Level == 0;
       DeleteMNU.Enabled = treeView1.SelectedNode != null;
+      HeatmapMNU.Visible = isPass;
+      // ToolStripItem.Visible is false while the menu is opening, so Enabled cannot read it back.
+      HeatmapMNU.Enabled = isPass && TelemetryDb != null;
+    }
+
+    private void HeatmapMNU_Click(object? sender, EventArgs e)
+    {
+      var node = treeView1.SelectedNode;
+      if (node == null || node.Level != 0 || TelemetryDb == null) return;
+      if (node.Tag is not TxPassInfo info || info.DbPassId <= 0) return;
+      RunWithWaitCursor(() => ShowPassHeatmap(node, info));
+    }
+
+    private void ShowPassHeatmap(TreeNode passNode, TxPassInfo info)
+    {
+      var points = new List<(DateTime Utc, double AzimuthDeg, double ElevationDeg, double? SnrDb)>();
+      int missingSky = 0;
+      foreach (var row in TelemetryDb!.LoadPassFrameSkyInfo(info.DbPassId))
+      {
+        if (!IsSuccessfulFrame(row.CrcValid, row.Crc)) continue;
+        if (row.AzimuthDeg is double az && row.ElevationDeg is double el && el >= 0 && el <= 90)
+          points.Add((row.Utc, az, el, row.SnrDb is double snr && !double.IsNaN(snr) ? snr : null));
+        else
+          missingSky++;
+      }
+
+      if (PassHeatmapForm == null || PassHeatmapForm.IsDisposed)
+        PassHeatmapForm = new TelemetrySkyHeatmapForm();
+      PassHeatmapForm.ShowPassTrack(passNode.Text, points, missingSky);
+      if (!PassHeatmapForm.Visible) PassHeatmapForm.Show(this);
+      else PassHeatmapForm.BringToFront();
     }
 
     private void DeleteMNU_Click(object? sender, EventArgs e)

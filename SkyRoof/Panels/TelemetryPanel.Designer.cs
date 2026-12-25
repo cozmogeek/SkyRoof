@@ -64,6 +64,7 @@
       SaveVoiceMNU = new ToolStripMenuItem();
       OpenVoiceMNU = new ToolStripMenuItem();
       DeleteMNU = new ToolStripMenuItem();
+      HeatmapMNU = new ToolStripMenuItem();
       DeleteImageMNU = new ToolStripMenuItem();
       DeleteVoiceMNU = new ToolStripMenuItem();
       MenuStrip.SuspendLayout();
@@ -277,7 +278,7 @@
       // 
       // MenuStrip
       // 
-      MenuStrip.Items.AddRange(new ToolStripItem[] { DeleteMNU });
+      MenuStrip.Items.AddRange(new ToolStripItem[] { HeatmapMNU, DeleteMNU });
       MenuStrip.Name = "MenuStrip";
       MenuStrip.Size = new Size(181, 26);
       MenuStrip.Opening += MenuStrip_Opening;
@@ -288,6 +289,13 @@
       DeleteMNU.Size = new Size(180, 22);
       DeleteMNU.Text = "Delete";
       DeleteMNU.Click += DeleteMNU_Click;
+      // 
+      // HeatmapMNU
+      // 
+      HeatmapMNU.Name = "HeatmapMNU";
+      HeatmapMNU.Size = new Size(180, 22);
+      HeatmapMNU.Text = "Sky heatmap";
+      HeatmapMNU.Click += HeatmapMNU_Click;
       // 
       // richTextBox1
       // 
@@ -521,5 +529,6 @@
     private ToolStripMenuItem OpenVoiceMNU;
     private ToolStripMenuItem DeleteVoiceMNU;
     private ToolStripMenuItem DeleteMNU;
+    private ToolStripMenuItem HeatmapMNU;
   }
 }
