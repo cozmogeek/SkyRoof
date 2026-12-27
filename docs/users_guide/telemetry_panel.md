@@ -18,7 +18,9 @@ sharing over a KISS server, and uploading to SatNOGS — are configured as descr
 The decoder supports the **FSK**, **GFSK**, **MSK**, **GMSK**, **AFSK**, **BPSK** and **DBPSK** modulations with the framing
 formats used by the supported satellites. The modulation, baud rate, and framing are looked up
 automatically from the transmitter description in the satellite database, so there is nothing to
-configure for the signal itself — you only have to select the right transmitter.
+configure for the signal itself. The selected transmitter is decoded on the main channel. When
+**Background Decode** is on, SkyRoof also starts extra channels for the other baud rates and
+formats listed on that same frequency, and for other in-band satellites.
 
 The panel also decodes **SSTV** images from satellites that transmit them over an FM downlink. This
 is covered separately in [Receive SSTV Images](recevie_sstv.md).
@@ -36,8 +38,9 @@ The rest of this page describes telemetry frame decoding.
 
 If the selected transmitter uses an unsupported modulation, or its parameters are unknown, the panel names
 what it cannot decode — `telemetry format not supported`, `CW decoding not supported`, or
-`FM decoding not supported` — and no telemetry frames are decoded. Other transmissions on the same
-frequency may still be decoded — an SSTV image, or an FM voice transcript.
+`FM decoding not supported` — and no telemetry frames are decoded on that transmitter. Other
+transmissions on the same frequency may still be decoded — another baud rate, an SSTV image, or
+an FM voice transcript.
 
 ## Decoding a Pass
 
@@ -56,7 +59,7 @@ frequency may still be decoded — an SSTV image, or an FM voice transcript.
    that gets selected, so after clicking check that the right transmitter is highlighted in the
    [Satellite Transmitters](satellite_transmitters_panel.md) panel.
 
-   Some satellites can transmit their telemetry at different Baud rates, selected by the ground station. Such satellites have multiple transmitters in the database, one per Baud rate. To switch to a different rate, just select the right transmitter.
+   Some satellites can transmit their telemetry at different baud rates, selected by the ground station. Such satellites have multiple transmitters in the database, one per baud rate. With **Background Decode** on, SkyRoof listens for each of those rates on the same frequency, so frames still appear if the satellite is using the rate you did not select. Selecting a transmitter still chooses which one the main decoder follows.
 
 4. Make sure the SDR is running and tuned to the satellite. The decoder uses the same
    Doppler-corrected passband as the receiver, so the satellite's signal must be visible on the

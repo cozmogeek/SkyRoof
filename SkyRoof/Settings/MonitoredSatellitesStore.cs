@@ -24,6 +24,15 @@ namespace SkyRoof
   {
     public string SelectedListId = "";
     public List<MonitoredSatelliteList> Lists = new();
+    public string? UninterruptedSatelliteId;
+    public DateTime UninterruptedPassStartUtc;
+    public DateTime UninterruptedPassEndUtc;
+    public int UninterruptedOrbit;
+    public string? PassOnlyRecordSatelliteId;
+    public DateTime PassOnlyRecordPassStartUtc;
+    public DateTime PassOnlyRecordPassEndUtc;
+    public int PassOnlyRecordOrbit;
+    public AutoRecordMode PassOnlyRecordMode = AutoRecordMode.Off;
 
     public MonitoredSatelliteList? CurrentList =>
       Lists.FirstOrDefault(l => l.Id == SelectedListId) ?? Lists.FirstOrDefault();
@@ -56,6 +65,8 @@ namespace SkyRoof
     public void RemoveEntry(string satId)
     {
       CurrentEntries.RemoveAll(e => e.SatelliteId == satId);
+      if (UninterruptedSatelliteId == satId) ClearUninterruptedPass(save: false);
+      if (PassOnlyRecordSatelliteId == satId) ClearPassOnlyRecord(save: false);
       SaveToFile();
     }
 
@@ -242,6 +253,137 @@ namespace SkyRoof
 
       if (string.IsNullOrEmpty(SelectedListId) || !Lists.Any(l => l.Id == SelectedListId))
         SelectedListId = Lists[0].Id;
+
+      ExpireUninterruptedPass(DateTime.UtcNow);
+      ExpirePassOnlyRecord(DateTime.UtcNow);
+      if (!string.IsNullOrEmpty(UninterruptedSatelliteId) &&
+          db != null && db.GetSatellite(UninterruptedSatelliteId) == null)
+        ClearUninterruptedPass(save: false);
+      if (!string.IsNullOrEmpty(PassOnlyRecordSatelliteId) &&
+          db != null && db.GetSatellite(PassOnlyRecordSatelliteId) == null)
+        ClearPassOnlyRecord(save: false);
+    }
+
+    public void SetUninterruptedPass(SatellitePass pass)
+    {
+      UninterruptedSatelliteId = pass.Satellite.sat_id;
+      UninterruptedPassStartUtc = pass.StartTime;
+      UninterruptedPassEndUtc = pass.EndTime;
+      UninterruptedOrbit = pass.OrbitNumber;
+      SaveToFile();
+    }
+
+    public void ClearUninterruptedPass(bool save = true)
+    {
+      UninterruptedSatelliteId = null;
+      UninterruptedPassStartUtc = default;
+      UninterruptedPassEndUtc = default;
+      UninterruptedOrbit = 0;
+      if (save) SaveToFile();
+    }
+
+    public bool IsUninterruptedPass(SatellitePass pass)
+    {
+      ExpireUninterruptedPass(DateTime.UtcNow);
+      return PassMatchesUninterrupted(pass);
+    }
+
+    public SatellitePass? FindUninterruptedPass(IReadOnlyList<SatellitePass> passes, DateTime atTime)
+    {
+      ExpireUninterruptedPass(atTime);
+      if (string.IsNullOrEmpty(UninterruptedSatelliteId)) return null;
+
+      return passes.FirstOrDefault(p =>
+        p.Satellite.sat_id == UninterruptedSatelliteId &&
+        p.StartTime <= atTime && p.EndTime > atTime &&
+        PassMatchesUninterrupted(p));
+    }
+
+    public SatellitePass? FindUninterruptedPassOrUpcoming(IReadOnlyList<SatellitePass> passes, DateTime atTime)
+    {
+      ExpireUninterruptedPass(atTime);
+      if (string.IsNullOrEmpty(UninterruptedSatelliteId)) return null;
+
+      return passes
+        .Where(p => p.Satellite.sat_id == UninterruptedSatelliteId && p.EndTime > atTime && PassMatchesUninterrupted(p))
+        .OrderBy(p => p.StartTime)
+        .FirstOrDefault();
+    }
+
+    void ExpireUninterruptedPass(DateTime atTime)
+    {
+      if (string.IsNullOrEmpty(UninterruptedSatelliteId)) return;
+      if (UninterruptedPassEndUtc > atTime) return;
+      ClearUninterruptedPass();
+    }
+
+    bool PassMatchesUninterrupted(SatellitePass pass) =>
+      PassMatches(pass, UninterruptedSatelliteId, UninterruptedOrbit, UninterruptedPassStartUtc, UninterruptedPassEndUtc);
+
+    public void SetPassOnlyRecord(SatellitePass pass, AutoRecordMode mode)
+    {
+      PassOnlyRecordSatelliteId = pass.Satellite.sat_id;
+      PassOnlyRecordPassStartUtc = pass.StartTime;
+      PassOnlyRecordPassEndUtc = pass.EndTime;
+      PassOnlyRecordOrbit = pass.OrbitNumber;
+      PassOnlyRecordMode = mode;
+      SaveToFile();
+    }
+
+    public void ClearPassOnlyRecord(bool save = true)
+    {
+      PassOnlyRecordSatelliteId = null;
+      PassOnlyRecordPassStartUtc = default;
+      PassOnlyRecordPassEndUtc = default;
+      PassOnlyRecordOrbit = 0;
+      PassOnlyRecordMode = AutoRecordMode.Off;
+      if (save) SaveToFile();
+    }
+
+    public bool IsPassOnlyRecord(SatellitePass pass, AutoRecordMode mode)
+    {
+      ExpirePassOnlyRecord(DateTime.UtcNow);
+      return PassOnlyRecordMode == mode && PassMatchesPassOnlyRecord(pass);
+    }
+
+    public SatellitePass? FindPassOnlyRecordPass(IReadOnlyList<SatellitePass> passes, DateTime atTime)
+    {
+      ExpirePassOnlyRecord(atTime);
+      if (string.IsNullOrEmpty(PassOnlyRecordSatelliteId) || PassOnlyRecordMode == AutoRecordMode.Off)
+        return null;
+
+      return passes.FirstOrDefault(p =>
+        p.Satellite.sat_id == PassOnlyRecordSatelliteId &&
+        p.StartTime <= atTime && p.EndTime > atTime &&
+        PassMatchesPassOnlyRecord(p));
+    }
+
+    void ExpirePassOnlyRecord(DateTime atTime)
+    {
+      if (string.IsNullOrEmpty(PassOnlyRecordSatelliteId)) return;
+      if (PassOnlyRecordPassEndUtc > atTime) return;
+      ClearPassOnlyRecord();
+    }
+
+    bool PassMatchesPassOnlyRecord(SatellitePass pass) =>
+      PassMatches(pass, PassOnlyRecordSatelliteId, PassOnlyRecordOrbit, PassOnlyRecordPassStartUtc, PassOnlyRecordPassEndUtc);
+
+    static bool PassMatches(SatellitePass pass, string? satId, int orbit, DateTime startUtc, DateTime endUtc)
+    {
+      if (pass.Satellite.sat_id != satId) return false;
+      if (orbit != 0) return pass.OrbitNumber == orbit;
+      return pass.StartTime < endUtc && pass.EndTime > startUtc;
+    }
+
+    /// <summary>Who auto-tuning would select among active passes at the given time.</summary>
+    public string? GetAutoMonitoredSatelliteId(
+      IReadOnlyList<SatellitePass> passes,
+      DateTime atTime,
+      int minElDeg)
+    {
+      var held = FindUninterruptedPass(passes, atTime);
+      if (held != null) return held.Satellite.sat_id;
+      return GetAutoMonitoredSatelliteId(CurrentEntries, passes, atTime, minElDeg);
     }
 
     /// <summary>Who auto-tuning would select among active passes at the given time.</summary>
@@ -282,45 +424,51 @@ namespace SkyRoof
       var entries = CurrentEntries;
       if (entries.Count == 0) return null;
 
-      string? current = GetAutoMonitoredSatelliteId(entries, passes, now, minElDeg);
+      string? current = GetAutoMonitoredSatelliteId(passes, now, minElDeg);
       if (current == null)
-        return GetNextUpcomingAutoMonitoredSatelliteId(entries, passes, now, minElDeg);
+        return GetNextUpcomingAutoMonitoredSatelliteId(passes, now, minElDeg);
 
       var currentPass = passes.FirstOrDefault(p =>
         p.Satellite.sat_id == current && p.StartTime <= now && p.EndTime > now);
       if (currentPass == null)
-        return GetNextUpcomingAutoMonitoredSatelliteId(entries, passes, now, minElDeg);
+        return GetNextUpcomingAutoMonitoredSatelliteId(passes, now, minElDeg);
 
-      int curIdx = entries.FindIndex(e => e.SatelliteId == current);
+      var heldUpcoming = FindUninterruptedPassOrUpcoming(passes, now);
+      if (heldUpcoming != null && heldUpcoming.StartTime > now && heldUpcoming.StartTime < currentPass.EndTime)
+        return heldUpcoming.Satellite.sat_id;
 
-      for (int i = 0; i < curIdx; i++)
+      // a held pass cannot be interrupted by a higher-priority satellite
+      if (FindUninterruptedPass(passes, now) == null)
       {
-        var entry = entries[i];
-        var preempt = passes
-          .Where(p => p.Satellite.sat_id == entry.SatelliteId
-            && p.StartTime > now && p.StartTime < currentPass.EndTime)
-          .OrderBy(p => p.StartTime)
-          .FirstOrDefault();
-        if (preempt != null && WouldBeAutoMonitoredAtPassStart(entries, passes, preempt, minElDeg))
-          return entry.SatelliteId;
+        int curIdx = entries.FindIndex(e => e.SatelliteId == current);
+
+        for (int i = 0; i < curIdx; i++)
+        {
+          var entry = entries[i];
+          var preempt = passes
+            .Where(p => p.Satellite.sat_id == entry.SatelliteId
+              && p.StartTime > now && p.StartTime < currentPass.EndTime)
+            .OrderBy(p => p.StartTime)
+            .FirstOrDefault();
+          if (preempt != null && WouldBeAutoMonitoredAtPassStart(passes, preempt, minElDeg))
+            return entry.SatelliteId;
+        }
       }
 
-      var atEnd = GetAutoMonitoredSatelliteId(entries, passes, currentPass.EndTime, minElDeg);
+      var atEnd = GetAutoMonitoredSatelliteId(passes, currentPass.EndTime, minElDeg);
       if (atEnd != null)
         return atEnd;
 
-      return GetNextUpcomingAutoMonitoredSatelliteId(entries, passes, currentPass.EndTime, minElDeg);
+      return GetNextUpcomingAutoMonitoredSatelliteId(passes, currentPass.EndTime, minElDeg);
     }
 
-    private static bool WouldBeAutoMonitoredAtPassStart(
-      IReadOnlyList<MonitoredSatelliteEntry> entries,
+    private bool WouldBeAutoMonitoredAtPassStart(
       IReadOnlyList<SatellitePass> passes,
       SatellitePass pass,
       int minElDeg) =>
-      GetAutoMonitoredSatelliteId(entries, passes, pass.StartTime, minElDeg) == pass.Satellite.sat_id;
+      GetAutoMonitoredSatelliteId(passes, pass.StartTime, minElDeg) == pass.Satellite.sat_id;
 
-    private static string? GetNextUpcomingAutoMonitoredSatelliteId(
-      IReadOnlyList<MonitoredSatelliteEntry> entries,
+    private string? GetNextUpcomingAutoMonitoredSatelliteId(
       IReadOnlyList<SatellitePass> passes,
       DateTime afterTime,
       int minElDeg)
@@ -328,14 +476,18 @@ namespace SkyRoof
       SatellitePass? soonest = null;
       string? soonestId = null;
 
-      foreach (var entry in entries)
+      var held = FindUninterruptedPassOrUpcoming(passes, afterTime);
+      if (held != null && held.StartTime > afterTime)
+        return held.Satellite.sat_id;
+
+      foreach (var entry in CurrentEntries)
       {
         var next = passes
           .Where(p => p.Satellite.sat_id == entry.SatelliteId && p.StartTime > afterTime)
           .OrderBy(p => p.StartTime)
           .FirstOrDefault();
         if (next == null) continue;
-        if (!WouldBeAutoMonitoredAtPassStart(entries, passes, next, minElDeg)) continue;
+        if (!WouldBeAutoMonitoredAtPassStart(passes, next, minElDeg)) continue;
 
         if (soonest == null || next.StartTime < soonest.StartTime)
         {

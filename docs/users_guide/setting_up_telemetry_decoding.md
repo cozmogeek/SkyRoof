@@ -11,6 +11,12 @@ server, and uploading them to the SatNOGS database.
 The outputs are configured on the **Telemetry** page of the [Settings window](settings_window.md)
 (**Tools / Settings**):
 
+- **Background Decode** — on by default. Besides the selected transmitter, SkyRoof decodes other
+  satellites whose downlinks are in the SDR passband. When a satellite lists more than one baud
+  rate or format on the same frequency, each distinct setting gets its own channel, including the
+  rates you did not select. **Background Decoder Limit** caps how many extra channels run at once.
+  Extra formats of the selected satellite are kept even when they fill that limit.
+
 - **Auto-Detect Telemetry** — off by default. During a pass, SkyRoof quietly tries to identify a
   transmitter it cannot decode yet (the red names on the frequency scale) when the mode is one it can
   learn, such as FSK, GFSK, GMSK, AFSK, or BPSK. LoRa, CW, and the other modes it cannot decode are

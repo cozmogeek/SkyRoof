@@ -62,12 +62,12 @@ namespace SkyRoof
     public const int MaxDatabaseSizeMb = 102400;
 
     [DisplayName("Background Decode")]
-    [Description("Decode telemetry from other satellites that are currently in the SDR passband, not only the selected one. Each in-band downlink gets its own Doppler-tracked channel; frames appear under that satellite in the Telemetry panel. The selected satellite is unchanged. Uses extra CPU.")]
+    [Description("Decode telemetry from other satellites that are currently in the SDR passband, not only the selected one. Each in-band downlink gets its own Doppler-tracked channel, including other baud rates and formats listed on the same frequency. Frames appear under that satellite in the Telemetry panel. Uses extra CPU.")]
     [DefaultValue(true)]
     public bool BackgroundDecode { get; set; } = true;
 
     [DisplayName("Background Decoder Limit")]
-    [Description("Maximum number of extra in-band telemetry channels besides the selected satellite. The status-bar decoder count includes the selected satellite, so it can reach this limit plus one. Higher values use more CPU.")]
+    [Description("Maximum number of extra in-band telemetry channels besides the selected transmitter. Other baud rates of the selected satellite are kept even when they fill this limit. The status-bar decoder count includes the selected transmitter, so it can reach this limit plus one. Higher values use more CPU.")]
     [DefaultValue(DefaultBackgroundDecoderLimit)]
     public int BackgroundDecoderLimit { get; set; } = DefaultBackgroundDecoderLimit;
 

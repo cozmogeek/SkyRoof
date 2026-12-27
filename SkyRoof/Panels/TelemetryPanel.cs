@@ -1087,12 +1087,19 @@ namespace SkyRoof
       }
     }
 
-    // the selected sat is already on the main slicer (including any co-channel sibling).
+    // the main slicer already owns the selected telemetry transmitter (or its co-channel sibling).
+    // other baud rates and formats on that same downlink still get background channels.
     // terrestrial has no satellite identity; every in-band sat is background.
-    private (string? SatId, string? TransmitterUuid) ForegroundSkip()
+    private BackgroundTelemetryMonitor.ForegroundDecode ForegroundSkip()
     {
       if (Terrestrial) return default;
-      return (Satellite?.sat_id, (TelemetrySource?.Transmitter ?? Transmitter)?.uuid);
+      var tx = TelemetrySource?.Transmitter ?? Transmitter;
+      return new BackgroundTelemetryMonitor.ForegroundDecode(
+        Satellite?.sat_id,
+        tx?.uuid,
+        tx?.downlink_low,
+        TelemetrySource?.Params,
+        IsSstvBranchWanted());
     }
 
     private void BindBackgroundDecoder(TelemetryDecocder decoder, SatnogsDbSatellite sat,

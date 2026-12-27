@@ -21,6 +21,10 @@ namespace SkyRoof
     private readonly Label minElValueLabel = new();
     private readonly ToolTip minElToolTip = new();
     private readonly ToolTip listColumnToolTip = new();
+    private readonly ContextMenuStrip listMenu = new();
+    private readonly ToolStripMenuItem monitorWithoutInterruptionMNU = new();
+    private readonly ToolStripMenuItem saveAudioThisPassMNU = new();
+    private readonly ToolStripMenuItem saveIqThisPassMNU = new();
     private readonly MiniSkyPopup skyMapPopup = new();
     private readonly TransmitterTipPopup transmitterPopup = new();
     private readonly System.Windows.Forms.Timer nextPassTimer = new();
@@ -53,6 +57,7 @@ namespace SkyRoof
     private const int RotatorColumnIndex = 7;
     private static readonly Color SelectedSatBackColor = Color.LightGreen;
     private static readonly Color NextMonitoredBackColor = Color.LightGoldenrodYellow;
+    private static readonly Color UninterruptedBackColor = Color.LightSkyBlue;
 
     public MonitoredSatellitesPanel(Context ctx)
     {
@@ -97,6 +102,7 @@ namespace SkyRoof
       transmitterPopup.Dispose();
       minElToolTip.Dispose();
       listColumnToolTip.Dispose();
+      listMenu.Dispose();
       ctx.Settings.Ui.SaveColumnWidths("MonitoredSatellitesPanel", listView);
       ctx.MonitoredSatellitesPanel = null;
       ctx.MainForm.MonitoredSatellitesMNU.Checked = false;
@@ -229,6 +235,18 @@ namespace SkyRoof
       listView.MouseMove += ListView_MouseMove;
       listView.MouseLeave += ListView_MouseLeave;
       listView.MouseDown += ListView_MouseDown;
+      monitorWithoutInterruptionMNU.Text = "Monitor without interruption";
+      monitorWithoutInterruptionMNU.Click += MonitorWithoutInterruptionMNU_Click;
+      saveAudioThisPassMNU.Text = "Save audio this pass only";
+      saveAudioThisPassMNU.Click += SaveAudioThisPassMNU_Click;
+      saveIqThisPassMNU.Text = "Save I/Q this pass only";
+      saveIqThisPassMNU.Click += SaveIqThisPassMNU_Click;
+      listMenu.Items.Add(monitorWithoutInterruptionMNU);
+      listMenu.Items.Add(new ToolStripSeparator());
+      listMenu.Items.Add(saveAudioThisPassMNU);
+      listMenu.Items.Add(saveIqThisPassMNU);
+      listMenu.Opening += ListMenu_Opening;
+      listView.ContextMenuStrip = listMenu;
       listView.ItemDrag += ListView_ItemDrag;
       listView.DragEnter += ListView_DragEnter;
       listView.DragOver += ListView_DragOver;
@@ -345,8 +363,13 @@ namespace SkyRoof
           if (string.IsNullOrEmpty(txName) && sat.Transmitters.Count > 0)
             txName = sat.Transmitters[0].description;
 
-          string audio = entry.AutoRecordMode == AutoRecordMode.Audio ? "☑" : "☐";
-          string iq = entry.AutoRecordMode == AutoRecordMode.Iq ? "☑" : "☐";
+          var pass = PassForEntry(entry);
+          string audio = entry.AutoRecordMode == AutoRecordMode.Audio
+            || (pass != null && ctx.MonitoredSatellites.IsPassOnlyRecord(pass, AutoRecordMode.Audio))
+            ? "☑" : "☐";
+          string iq = entry.AutoRecordMode == AutoRecordMode.Iq
+            || (pass != null && ctx.MonitoredSatellites.IsPassOnlyRecord(pass, AutoRecordMode.Iq))
+            ? "☑" : "☐";
           string rotator = entry.AutoRotator ? "☑" : "☐";
 
           var item = new ListViewItem([(i + 1).ToString(), sat.name, txName, "", "", audio, iq, rotator]);
@@ -419,7 +442,11 @@ namespace SkyRoof
         }
 
         ApplyItemHighlight(item, sat == selected && active != null,
-          nextAutoId != null && entry.SatelliteId == nextAutoId);
+          nextAutoId != null && entry.SatelliteId == nextAutoId,
+          IsUninterruptedRow(entry, active ?? passes
+            .Where(p => p.Satellite == sat && p.StartTime > now)
+            .OrderBy(p => p.StartTime)
+            .FirstOrDefault()));
       }
     }
 
@@ -438,8 +465,13 @@ namespace SkyRoof
         if (item.Tag is not MonitoredSatelliteEntry entry) continue;
         var sat = ctx.SatnogsDb?.GetSatellite(entry.SatelliteId);
         if (sat == null) continue;
-        bool active = passes.Any(p => p.Satellite == sat && p.StartTime <= now && p.EndTime > now);
-        ApplyItemHighlight(item, sat == selected && active, nextAutoId != null && entry.SatelliteId == nextAutoId);
+        var active = passes.FirstOrDefault(p => p.Satellite == sat && p.StartTime <= now && p.EndTime > now);
+        var pass = active ?? passes
+          .Where(p => p.Satellite == sat && p.StartTime > now)
+          .OrderBy(p => p.StartTime)
+          .FirstOrDefault();
+        ApplyItemHighlight(item, sat == selected && active != null, nextAutoId != null && entry.SatelliteId == nextAutoId,
+          IsUninterruptedRow(entry, pass));
       }
     }
 
@@ -448,8 +480,7 @@ namespace SkyRoof
       if (!ctx.Settings.Satellites.AutoMonitorEnabled) return null;
 
       int minEl = Math.Max(0, Math.Min(90, ctx.Settings.Satellites.AutoMonitorMinElevationDeg));
-      string? current = MonitoredSatellitesStore.GetAutoMonitoredSatelliteId(
-        ctx.MonitoredSatellites.CurrentEntries, passes, now, minEl);
+      string? current = ctx.MonitoredSatellites.GetAutoMonitoredSatelliteId(passes, now, minEl);
       string? next = ctx.MonitoredSatellites.PredictNextAutoMonitoredSatelliteId(
         passes, now, minEl, autoMonitorEnabled: true);
 
@@ -463,14 +494,15 @@ namespace SkyRoof
         item.SubItems[index].Text = text;
     }
 
-    private static void ApplyItemHighlight(ListViewItem item, bool selected, bool nextAutoMonitor)
+    private static void ApplyItemHighlight(ListViewItem item, bool selected, bool nextAutoMonitor, bool uninterrupted)
     {
       Color color = selected ? SelectedSatBackColor
+        : uninterrupted ? UninterruptedBackColor
         : nextAutoMonitor ? NextMonitoredBackColor
         : SystemColors.Window;
-      // fixed: LightGreen / LightGoldenrodYellow stay light in both themes, so black text
+      // fixed: LightGreen / LightGoldenrodYellow / LightSkyBlue stay light in both themes, so black text
       // is the only color that stays readable when WindowText flips in dark mode
-      Color text = selected || nextAutoMonitor ? Color.Black : SystemColors.WindowText;
+      Color text = selected || uninterrupted || nextAutoMonitor ? Color.Black : SystemColors.WindowText;
 
       if (!item.UseItemStyleForSubItems) item.UseItemStyleForSubItems = true;
       if (item.BackColor != color) item.BackColor = color;
@@ -715,6 +747,17 @@ namespace SkyRoof
 
     private void ListView_MouseDown(object sender, MouseEventArgs e)
     {
+      if (e.Button == MouseButtons.Right)
+      {
+        var rightHit = listView.HitTest(e.Location);
+        if (rightHit.Item != null)
+        {
+          listView.SelectedItems.Clear();
+          rightHit.Item.Selected = true;
+        }
+        return;
+      }
+
       if (e.Button != MouseButtons.Left) return;
 
       var hit = listView.HitTest(e.Location);
@@ -733,6 +776,83 @@ namespace SkyRoof
 
       ctx.MonitoredSatellites.SaveToFile();
       RefreshList();
+    }
+
+    private void ListMenu_Opening(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+      var entry = SelectedEntry();
+      var pass = entry == null ? null : PassForEntry(entry);
+      if (entry == null || pass == null)
+      {
+        e.Cancel = true;
+        return;
+      }
+
+      monitorWithoutInterruptionMNU.Checked = ctx.MonitoredSatellites.IsUninterruptedPass(pass);
+      saveAudioThisPassMNU.Checked = ctx.MonitoredSatellites.IsPassOnlyRecord(pass, AutoRecordMode.Audio);
+      saveIqThisPassMNU.Checked = ctx.MonitoredSatellites.IsPassOnlyRecord(pass, AutoRecordMode.Iq);
+    }
+
+    private void SaveAudioThisPassMNU_Click(object? sender, EventArgs e) =>
+      TogglePassOnlyRecord(AutoRecordMode.Audio);
+
+    private void SaveIqThisPassMNU_Click(object? sender, EventArgs e) =>
+      TogglePassOnlyRecord(AutoRecordMode.Iq);
+
+    private void TogglePassOnlyRecord(AutoRecordMode mode)
+    {
+      var entry = SelectedEntry();
+      var pass = entry == null ? null : PassForEntry(entry);
+      if (entry == null || pass == null) return;
+
+      if (ctx.MonitoredSatellites.IsPassOnlyRecord(pass, mode))
+        ctx.MonitoredSatellites.ClearPassOnlyRecord();
+      else
+      {
+        ctx.MonitoredSatellites.SetPassOnlyRecord(pass, mode);
+        if (pass.StartTime <= DateTime.UtcNow && pass.EndTime > DateTime.UtcNow)
+        {
+          ctx.MonitoredSatellites.ApplyEntryToSelector(ctx, entry);
+          ctx.SatelliteSelector.SetSelectedPass(pass);
+        }
+      }
+
+      RefreshList();
+    }
+
+    private void MonitorWithoutInterruptionMNU_Click(object? sender, EventArgs e)
+    {
+      var entry = SelectedEntry();
+      var pass = entry == null ? null : PassForEntry(entry);
+      if (entry == null || pass == null) return;
+
+      if (ctx.MonitoredSatellites.IsUninterruptedPass(pass))
+        ctx.MonitoredSatellites.ClearUninterruptedPass();
+      else
+      {
+        ctx.MonitoredSatellites.SetUninterruptedPass(pass);
+        if (pass.StartTime <= DateTime.UtcNow && pass.EndTime > DateTime.UtcNow)
+        {
+          ctx.MonitoredSatellites.ApplyEntryToSelector(ctx, entry);
+          ctx.SatelliteSelector.SetSelectedPass(pass);
+        }
+      }
+
+      ctx.MainForm.ResumeAutoMonitorSelection();
+      RefreshList();
+    }
+
+    private MonitoredSatelliteEntry? SelectedEntry()
+    {
+      if (listView.SelectedItems.Count == 0) return null;
+      return listView.SelectedItems[0].Tag as MonitoredSatelliteEntry;
+    }
+
+    private bool IsUninterruptedRow(MonitoredSatelliteEntry entry, SatellitePass? pass)
+    {
+      return pass != null &&
+        entry.SatelliteId == pass.Satellite.sat_id &&
+        ctx.MonitoredSatellites.IsUninterruptedPass(pass);
     }
 
     private void SelectInApp()

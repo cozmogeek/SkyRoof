@@ -1302,6 +1302,7 @@ namespace SkyRoof
       ctx.QsoEntryPanel?.SetUtc();
 
       AutoSelectMonitoredSatelliteForActivePass();
+      ApplyPassOnlyRecordPass();
       AutoRotatorForMonitoredPasses();
       AutoRecordSelectedMonitoredSatellite();
       ctx.TelemetryPanel?.UpdateTxStatus();
@@ -1309,32 +1310,77 @@ namespace SkyRoof
       ShowCpuUsage();
     }
 
+    private void ApplyPassOnlyRecordPass()
+    {
+      if (ctx.MonitoredPasses == null) return;
+
+      var now = DateTime.UtcNow;
+      var passes = ctx.MonitoredPasses.GetPassesSnapshot();
+      var pass = ctx.MonitoredSatellites.FindPassOnlyRecordPass(passes, now);
+      if (pass == null) return;
+
+      var held = ctx.MonitoredSatellites.FindUninterruptedPass(passes, now);
+      if (held != null && held.Satellite.sat_id != pass.Satellite.sat_id) return;
+
+      var entry = ctx.MonitoredSatellites.FindEntry(pass.Satellite.sat_id);
+      if (entry == null) return;
+
+      if (ctx.SatelliteSelector.SelectedSatellite?.sat_id != pass.Satellite.sat_id)
+        ctx.MonitoredSatellites.ApplyEntryToSelector(ctx, entry);
+      else
+        ctx.MonitoredSatellites.ApplyMonitoredTransmitterForSelectedSat(ctx);
+
+      var selectedPass = ctx.SatelliteSelector.SelectedPass;
+      if (selectedPass == null
+        || selectedPass.Satellite.sat_id != pass.Satellite.sat_id
+        || selectedPass.OrbitNumber != pass.OrbitNumber)
+        ctx.SatelliteSelector.SetSelectedPass(pass);
+    }
+
     private void AutoRecordSelectedMonitoredSatellite()
     {
       if (ctx.AutoRecorder == null || ctx.MonitoredPasses == null) return;
 
-      // pass-through recording is tied to auto monitoring; with auto tuning off, Audio/IQ prefs are inactive.
-      if (!ctx.Settings.Satellites.AutoMonitorEnabled)
+      var now = DateTime.UtcNow;
+      var passes = ctx.MonitoredPasses.GetPassesSnapshot();
+      var passOnly = ctx.MonitoredSatellites.FindPassOnlyRecordPass(passes, now);
+      AutoRecordMode mode = AutoRecordMode.Off;
+      SatellitePass? activePass = null;
+      SatnogsDbSatellite? sat = ctx.SatelliteSelector.SelectedSatellite;
+
+      if (passOnly != null && sat?.sat_id == passOnly.Satellite.sat_id)
+      {
+        mode = ctx.MonitoredSatellites.PassOnlyRecordMode;
+        activePass = passOnly;
+      }
+      else if (ctx.Settings.Satellites.AutoMonitorEnabled)
+      {
+        // pass-through recording is tied to auto monitoring; with auto tuning off, Audio/IQ prefs are inactive.
+        if (sat == null) { ctx.AutoRecorder.Stop(); return; }
+
+        var entry = ctx.MonitoredSatellites.FindEntry(sat.sat_id);
+        if (entry == null || entry.AutoRecordMode == AutoRecordMode.Off) { ctx.AutoRecorder.Stop(); return; }
+
+        activePass = passes.FirstOrDefault(p => p.Satellite == sat && p.StartTime <= now && p.EndTime > now);
+        if (activePass == null) { ctx.AutoRecorder.Stop(); return; }
+        mode = entry.AutoRecordMode;
+      }
+      else
       {
         ctx.AutoRecorder.Stop();
         return;
       }
 
-      var sat = ctx.SatelliteSelector.SelectedSatellite;
-      if (sat == null) { ctx.AutoRecorder.Stop(); return; }
-
-      var entry = ctx.MonitoredSatellites.FindEntry(sat.sat_id);
-      if (entry == null || entry.AutoRecordMode == AutoRecordMode.Off) { ctx.AutoRecorder.Stop(); return; }
-
-      var now = DateTime.UtcNow;
-      var activePass = ctx.MonitoredPasses.GetPassesSnapshot()
-        .FirstOrDefault(p => p.Satellite == sat && p.StartTime <= now && p.EndTime > now);
-      if (activePass == null) { ctx.AutoRecorder.Stop(); return; }
+      if (sat == null || activePass == null || mode == AutoRecordMode.Off)
+      {
+        ctx.AutoRecorder.Stop();
+        return;
+      }
 
       int maxElDeg = (int)Math.Round(activePass.MaxElevation);
       bool wideband = false;
       int iqRate = SdrConst.AUDIO_SAMPLING_RATE;
-      if (entry.AutoRecordMode == AutoRecordMode.Iq
+      if (mode == AutoRecordMode.Iq
         && AutoRecorder.NeedsWidebandIq(ctx.SatelliteSelector.SelectedTransmitter))
       {
         if (ctx.Sdr?.Info == null) { ctx.AutoRecorder.Stop(); return; }
@@ -1343,7 +1389,7 @@ namespace SkyRoof
         iqRate = ctx.Settings.Recording.GetWidebandIqRate(sdrRate);
       }
 
-      ctx.AutoRecorder.EnsureRecording(sat.sat_id, sat.name, maxElDeg, entry.AutoRecordMode, iqRate, wideband);
+      ctx.AutoRecorder.EnsureRecording(sat.sat_id, sat.name, maxElDeg, mode, iqRate, wideband);
     }
     private async Task OneMinuteTick()
     {
@@ -1527,7 +1573,15 @@ namespace SkyRoof
 
       int minEl = Math.Max(0, Math.Min(90, ctx.Settings.Satellites.AutoMonitorMinElevationDeg));
 
-      var activePasses = ctx.MonitoredPasses.GetPassesSnapshot()
+      var passes = ctx.MonitoredPasses.GetPassesSnapshot();
+      var held = ctx.MonitoredSatellites.FindUninterruptedPass(passes, now);
+      if (held != null && ctx.MonitoredSatellites.Contains(held.Satellite.sat_id))
+      {
+        ApplyUninterruptedPass(held, now);
+        return;
+      }
+
+      var activePasses = passes
         .Where(p => p.StartTime <= now && p.EndTime > now)
         .ToList();
 
@@ -1586,6 +1640,33 @@ namespace SkyRoof
       ctx.SatelliteSelector.SetSelectedPass(activeById[chosenId]);
     }
 
+    public void ResumeAutoMonitorSelection()
+    {
+      LastAutoSelectedMonitoredSatId = null;
+      LastAutoSelectTimeUtc = DateTime.MinValue;
+      AutoSelectMonitoredSatelliteForActivePass();
+    }
+
+    void ApplyUninterruptedPass(SatellitePass pass, DateTime now)
+    {
+      var entry = ctx.MonitoredSatellites.FindEntry(pass.Satellite.sat_id);
+      if (entry == null) return;
+
+      LastAutoSelectedMonitoredSatId = pass.Satellite.sat_id;
+      LastAutoSelectTimeUtc = now;
+
+      if (ctx.SatelliteSelector.SelectedSatellite?.sat_id != pass.Satellite.sat_id)
+        ctx.MonitoredSatellites.ApplyEntryToSelector(ctx, entry);
+      else
+        ctx.MonitoredSatellites.ApplyMonitoredTransmitterForSelectedSat(ctx);
+
+      var selectedPass = ctx.SatelliteSelector.SelectedPass;
+      if (selectedPass == null
+        || selectedPass.Satellite.sat_id != pass.Satellite.sat_id
+        || selectedPass.OrbitNumber != pass.OrbitNumber)
+        ctx.SatelliteSelector.SetSelectedPass(pass);
+    }
+
     private string? LastAutoRotatorSatId;
     private static readonly TimeSpan AutoRotatorLeadTime = TimeSpan.FromSeconds(30);
 
@@ -1620,7 +1701,7 @@ namespace SkyRoof
       {
         // during active passes, follow the same priority + min-elevation choice as auto tuning,
         // so the rotator and the tuner never fight over the selected satellite.
-        string? primaryId = MonitoredSatellitesStore.GetAutoMonitoredSatelliteId(entries, passes, now, minEl);
+        string? primaryId = ctx.MonitoredSatellites.GetAutoMonitoredSatelliteId(passes, now, minEl);
         var primaryEntry = entries.FirstOrDefault(e => e.SatelliteId == primaryId);
         if (primaryEntry != null && primaryEntry.AutoRotator)
         {
@@ -1644,7 +1725,7 @@ namespace SkyRoof
             .FirstOrDefault();
           if (pass == null) continue;
 
-          if (MonitoredSatellitesStore.GetAutoMonitoredSatelliteId(entries, passes, pass.StartTime, minEl)
+          if (ctx.MonitoredSatellites.GetAutoMonitoredSatelliteId(passes, pass.StartTime, minEl)
               != entry.SatelliteId)
             continue;
 

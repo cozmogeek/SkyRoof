@@ -22,7 +22,7 @@ namespace SkyRoof
 
     private readonly Context ctx;
     private readonly Action<TelemetryDecocder, SatnogsDbSatellite, SatnogsDbTransmitter, SignalParams, int> bind;
-    private readonly Func<(string? SatId, string? TransmitterUuid)> foreground;
+    private readonly Func<ForegroundDecode> foreground;
     private readonly object gate = new();
     private readonly Dictionary<string, Channel> channels = new();
     private bool disposed;
@@ -95,7 +95,7 @@ namespace SkyRoof
 
     public BackgroundTelemetryMonitor(
       Context ctx,
-      Func<(string? SatId, string? TransmitterUuid)> foreground,
+      Func<ForegroundDecode> foreground,
       Action<TelemetryDecocder, SatnogsDbSatellite, SatnogsDbTransmitter, SignalParams, int> bind)
     {
       this.ctx = ctx;
@@ -289,68 +289,93 @@ namespace SkyRoof
       foreach (var pass in engine.GetPassesSnapshot())
       {
         if (!pass.IsAboveHorizon()) continue;
-        // the selected sat is already on the main slicer; a second pipeline on the same bird
-        // double-files every frame under that pass node
-        if (skip.SatId != null && pass.Satellite.sat_id == skip.SatId) continue;
-        if (skip.SatId == null && skip.TransmitterUuid != null
-          && pass.Satellite.Transmitters.Any(t => t.uuid == skip.TransmitterUuid)) continue;
 
         double elevation = pass.GetObservationAt(now)?.Elevation.Degrees ?? 0;
+        bool selectedSat = skip.SatId != null && pass.Satellite.sat_id == skip.SatId;
 
         foreach (var group in pass.Satellite.Transmitters
           .Where(tx => tx.downlink_low != null)
           .GroupBy(tx => tx.DownlinkLow))
         {
-          var tx = PickTelemetryTransmitter(pass.Satellite, group);
-          bool probe = false;
-          bool sstv = false;
-          SignalParams? parameters;
-          if (tx != null)
+          var transmitters = group.ToList();
+          long frequencyHz = group.Key;
+          bool sstvOnGroup = transmitters.Any(SignalParamsResolver.HasSstv);
+          bool sstvAssigned = skip.Sstv && selectedSat && skip.FrequencyHz == frequencyHz;
+          var telemetry = DistinctTelemetryTransmitters(transmitters);
+          bool startedTelemetry = false;
+          bool coveredTelemetry = false;
+
+          foreach (var tx in telemetry)
           {
             // 144.390 MHz is terrestrial APRS. NO-44 lists a backup there; once that row resolved as
             // AFSK AX.25 the background decoder filed ground stations as the satellite.
             if (SignalParamsResolver.ExcludesAutomaticOverride(tx)) continue;
-            parameters = SignalParamsResolver.Resolve(tx);
+            var parameters = SignalParamsResolver.Resolve(tx);
             if (!SignalParamsResolver.IsTelemetryDecodable(parameters)) continue;
-            sstv = group.Any(SignalParamsResolver.HasSstv);
+            if (CoveredByForeground(skip, pass.Satellite, tx, parameters!))
+            {
+              coveredTelemetry = true;
+              continue;
+            }
+
+            bool sstv = !sstvAssigned && sstvOnGroup;
+            if (!TryMakeTarget(pass, tx, parameters!, elevation, probe: false, sstv,
+              engine, now, sdrHz, xverter, out var target))
+              continue;
+            if (sstv) sstvAssigned = true;
+            decode.Add(target);
+            startedTelemetry = true;
           }
-          else if (PickSstvTransmitter(group) is SatnogsDbTransmitter sstvTx)
+
+          if (startedTelemetry || coveredTelemetry || telemetry.Count > 0) continue;
+          // probes and SSTV-only channels stay on other birds; the selected satellite already has
+          // the main decoder and, when needed, its own discovery search.
+          if (selectedSat) continue;
+
+          SatnogsDbTransmitter? txFallback;
+          bool probe = false;
+          bool sstvFallback = false;
+          SignalParams? fallbackParams;
+          if (PickSstvTransmitter(transmitters) is SatnogsDbTransmitter sstvTx)
           {
-            tx = sstvTx;
-            sstv = true;
-            parameters = SignalParamsResolver.Resolve(tx)
+            txFallback = sstvTx;
+            sstvFallback = true;
+            fallbackParams = SignalParamsResolver.Resolve(txFallback)
               ?? new SignalParams(0, Modulation.SSTV, Framing.Unknown, 48000, null);
           }
           else
           {
-            tx = PickProbeTransmitter(group);
-            if (tx == null) continue;
+            txFallback = PickProbeTransmitter(transmitters);
+            if (txFallback == null) continue;
             probe = true;
-            parameters = ProbeParams(SignalParamsResolver.Resolve(tx));
+            fallbackParams = ProbeParams(SignalParamsResolver.Resolve(txFallback));
           }
 
-          if (tx.uuid == skip.TransmitterUuid) continue;
-          if (AutoRecorder.NeedsWidebandIq(tx)) continue;
-          if (IsLinearTransponder(tx)) continue;
-
-          double nominal = tx.DownlinkLow;
-          var observation = engine.ObserveSatellite(pass.Satellite, now);
-          double rf = observation == null ? nominal : nominal * (1 - observation.RangeRate / 3e5);
-          rf = ApplyManualDownlinkCorrection(pass.Satellite, rf);
-          if (!TrySlicerOffset(rf, sdrHz, xverter, out _)) continue;
-
-          var target = new Target(pass.Satellite, tx, parameters!, nominal, pass.OrbitNumber, elevation, probe, sstv);
-          (probe ? probes : decode).Add(target);
+          if (txFallback.uuid == skip.TransmitterUuid) continue;
+          if (AutoRecorder.NeedsWidebandIq(txFallback)) continue;
+          if (IsLinearTransponder(txFallback)) continue;
+          if (!TryMakeTarget(pass, txFallback, fallbackParams!, elevation, probe, sstvFallback,
+            engine, now, sdrHz, xverter, out var fallback))
+            continue;
+          (probe ? probes : decode).Add(fallback);
         }
       }
 
       int limit = BackgroundChannelLimit();
-      var chosen = decode
+      // keep every extra format of the selected satellite: that is the bird the operator is listening to
+      var selected = decode
+        .Where(t => skip.SatId != null && t.Sat.sat_id == skip.SatId)
+        .OrderByDescending(t => t.Tx.alive)
+        .ThenByDescending(t => t.Params.Baud)
+        .ToList();
+      var others = decode
+        .Where(t => skip.SatId == null || t.Sat.sat_id != skip.SatId)
         .OrderByDescending(t => t.Elevation)
         .ThenByDescending(t => t.Tx.alive)
         .ThenByDescending(t => t.Params.Baud)
-        .Take(limit)
+        .Take(Math.Max(0, limit - selected.Count))
         .ToList();
+      var chosen = selected.Concat(others).ToList();
       int leftover = limit - chosen.Count;
       if (leftover > 0)
         chosen.AddRange(probes
@@ -358,6 +383,41 @@ namespace SkyRoof
           .ThenByDescending(t => t.Tx.alive)
           .Take(leftover));
       return chosen;
+    }
+
+    private bool TryMakeTarget(
+      SatellitePass pass,
+      SatnogsDbTransmitter tx,
+      SignalParams parameters,
+      double elevation,
+      bool probe,
+      bool sstv,
+      SatellitePasses engine,
+      DateTime now,
+      double sdrHz,
+      bool xverter,
+      out Target target)
+    {
+      target = default;
+      double nominal = tx.DownlinkLow;
+      var observation = engine.ObserveSatellite(pass.Satellite, now);
+      double rf = observation == null ? nominal : nominal * (1 - observation.RangeRate / 3e5);
+      rf = ApplyManualDownlinkCorrection(pass.Satellite, rf);
+      if (!TrySlicerOffset(rf, sdrHz, xverter, out _)) return false;
+      target = new Target(pass.Satellite, tx, parameters, nominal, pass.OrbitNumber, elevation, probe, sstv);
+      return true;
+    }
+
+    private static bool CoveredByForeground(
+      ForegroundDecode skip,
+      SatnogsDbSatellite sat,
+      SatnogsDbTransmitter tx,
+      SignalParams parameters)
+    {
+      if (skip.TransmitterUuid != null && tx.uuid == skip.TransmitterUuid) return true;
+      if (skip.SatId == null || sat.sat_id != skip.SatId) return false;
+      if (skip.FrequencyHz != tx.DownlinkLow) return false;
+      return skip.Params != null && SignalParamsResolver.DescribesSameSignal(skip.Params, parameters);
     }
 
     private void NoteProbeBurst(Channel channel, StreamingBurstReport report)
@@ -524,18 +584,25 @@ namespace SkyRoof
       return ham ? ctx.HamPasses : ctx.SdrPasses;
     }
 
-    internal static SatnogsDbTransmitter? PickTelemetryTransmitter(
-      SatnogsDbSatellite satellite, IEnumerable<SatnogsDbTransmitter> sameFrequency)
+    // one decoder per distinct signal on the frequency. Two catalog rows with the same modulation,
+    // baud, framing and deviation are the same downlink listed twice, so they share a channel.
+    internal static List<SatnogsDbTransmitter> DistinctTelemetryTransmitters(
+      IEnumerable<SatnogsDbTransmitter> sameFrequency)
     {
-      return sameFrequency
+      var chosen = new List<(SatnogsDbTransmitter Tx, SignalParams Params)>();
+      foreach (var candidate in sameFrequency
         .Select(tx => (Tx: tx, Params: SignalParamsResolver.Resolve(tx)))
         .Where(c => SignalParamsResolver.IsTelemetryDecodable(c.Params)
           && !AutoRecorder.NeedsWidebandIq(c.Tx)
           && !IsLinearTransponder(c.Tx))
         .OrderByDescending(c => c.Tx.alive)
-        .ThenByDescending(c => c.Params!.Baud)
-        .Select(c => c.Tx)
-        .FirstOrDefault();
+        .ThenByDescending(c => c.Params!.Baud))
+      {
+        if (chosen.Any(c => SignalParamsResolver.DescribesSameSignal(c.Params, candidate.Params!)))
+          continue;
+        chosen.Add((candidate.Tx, candidate.Params!));
+      }
+      return chosen.Select(c => c.Tx).ToList();
     }
 
     internal static SatnogsDbTransmitter? PickSstvTransmitter(IEnumerable<SatnogsDbTransmitter> sameFrequency)
@@ -616,6 +683,13 @@ namespace SkyRoof
       offsetHz = ifHz - sdrHz;
       return true;
     }
+
+    internal readonly record struct ForegroundDecode(
+      string? SatId,
+      string? TransmitterUuid,
+      long? FrequencyHz,
+      SignalParams? Params,
+      bool Sstv);
 
     private readonly record struct Target(
       SatnogsDbSatellite Sat,

@@ -10,6 +10,10 @@ You can adjust the priority of the monitored satellites by moving them up and do
 The monitored list also shows the next pass countdown and elevation for each monitored satellite.
 The `min elevation` slider allows you to set a minimum elevation requirement for a higher priority satellite to interrupt a pass in progress for a lower-priority satellite. This allows you to prevent a good pass from getting interrupted by a low elevation pass just becuase the new pass is on a higher priority satellite.
 
+Right-click a satellite in the monitored list and choose **Monitor without interruption** to hold that pass as the highest priority. Auto Tuning stays on that pass until it ends, and no other monitored pass can interrupt it. The row is highlighted while the hold is active. Choose the same command again to release the hold.
+
+The same menu also has **Save audio this pass only** and **Save I/Q this pass only**. Those commands record the current or next pass of that satellite, then stop. They do not change the Audio or I/Q checkbox, so later passes are not recorded unless that checkbox is already on. Choose the same command again to cancel the one-pass recording.
+
 The monitored satellites panel also allows you to set up automatic recordings in either audio or I/Q format. The recordings are automatically saved in the same location as the manual audio recordings.
 
 ### Enable automatic tuning
