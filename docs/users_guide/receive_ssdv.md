@@ -27,6 +27,9 @@ Three families of image transport are supported:
   Each packet carries its number (1–325) and how many JPEG restart markers precede it, which is what
   puts a missing packet back in place. Sent by **ARICA-2 (JS1YSD)**.
 
+- **Marina IMG packets** — one JPEG or PNG cut into numbered base64 chunks on the 9600 baud GFSK
+  AX.25 downlink. Each packet carries the image UID, its number, and the total. Sent by **Marina**.
+
 The difference matters when the reception is imperfect. An SSDV packet that is lost costs only its
 own block of the picture, and the rest of the image is unharmed. An ARICA-2 packet that is lost costs
 the band of the picture up to the next restart marker, which the packet's marker count puts back.
@@ -136,7 +139,8 @@ combined picture keeps filling in on screen.
 A few limits are worth knowing:
 
 - It works for SSDV as **HADES-SA** and **AO-123** send it, where each packet carries its own checksum, for
-  **ARICA-2**, whose packets are numbered and protected by the AX.25 checksum, and for the
+  **ARICA-2**, whose packets are numbered and protected by the AX.25 checksum, **Marina**, whose
+  IMG packets are numbered the same way, and for the
   raw JPEG of the **Geoscan** fleet and **Lobachevsky**, where a reception that contradicts the ones
   already merged is dropped whole instead. **JY1SAT** packets carry no checksum of their own and the
   **Sputnix** file transfers number a session rather than a file, so the menu item stays grayed out

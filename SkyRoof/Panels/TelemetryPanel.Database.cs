@@ -1022,6 +1022,8 @@ namespace SkyRoof
           ? RawJpegMerge.Build(receptions, format, imageId, source)
           : format == Arica2ImageAssembler.Format
             ? Arica2ImageAssembler.Combine(receptions, imageId, source)
+          : format == MarinaImageAssembler.Format
+            ? MarinaImageAssembler.Combine(receptions, imageId, source)
             : SsdvMerge.Build(receptions, format, source);
 
         var sat = FindSatellite(entry.SatId, entry.Norad ?? (int?)json["Norad"]);

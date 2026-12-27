@@ -48,11 +48,13 @@ namespace SkyRoof
       if (telemetry)
       {
         Pipeline = new StreamingPipeline(signalParams);
-        // ARICA-2's pictures are a private packet layout, not one of the formats the factory knows.
+        // ARICA-2 and Marina use private packet layouts the factory does not know.
         // The factory answer stands for every other satellite.
         Images = Arica2ImageAssembler.Applies(noradId)
           ? new Arica2ImageAssembler()
-          : ImageAssemblerFactory.Create(signalParams, noradId);
+          : MarinaImageAssembler.Applies(noradId)
+            ? new MarinaImageAssembler()
+            : ImageAssemblerFactory.Create(signalParams, noradId);
         // Unlike the image assembler this one binds a native library (codec2.dll) the moment it is built,
         // and throws if it is missing or unusable. That must not cost the pass its telemetry: voice is an
         // extra payload type on this downlink, so a broken install loses the audio and nothing else.

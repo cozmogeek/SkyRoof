@@ -432,10 +432,12 @@ namespace SkyRoof
           $" — {repair.RecoveredMcus} of {repair.McuCount} MCUs recovered\r\n";
       }
 
-      public string SaveFilter => Product.Text != null ? "Text File|*.txt" : "JPEG Image|*.jpg";
+      public string SaveFilter => Product.Text != null ? "Text File|*.txt"
+        : MarinaImageAssembler.DetectFormat(Product.Jpeg) == "png" ? "PNG Image|*.png"
+        : "JPEG Image|*.jpg";
       // saved file names stay in local time whatever the clock widget shows, see NameMatches
       public string SaveFileName =>
-        $"{FirstSeen.ToLocalTime():yyyyMMdd_HHmmss}_{Product.ImageId}{(Product.Text != null ? ".txt" : ".jpg")}";
+        $"{FirstSeen.ToLocalTime():yyyyMMdd_HHmmss}_{Product.ImageId}{(Product.Text != null ? ".txt" : MarinaImageAssembler.DetectFormat(Product.Jpeg) == "png" ? ".png" : ".jpg")}";
       // nothing to write when the reconstruction on display has no picture and no text: the emitter
       // returns no bytes at all for a transfer whose header did not arrive, and a zero-byte .jpg on disk
       // is worse than a grayed menu item. Reads Product, so it follows the Combine toggle.
@@ -2060,7 +2062,8 @@ namespace SkyRoof
       // included, which is why it is not the thing that decides where the leaf is filed.
       var imageCheck = ImageAssemblerFactory.CheckImagePacket(
           snapshot.SignalParams, snapshot.Satellite?.norad_cat_id, frame)
-        ?? Arica2ImageAssembler.Check(frame);
+        ?? Arica2ImageAssembler.Check(frame)
+        ?? MarinaImageAssembler.Check(frame);
       string nodeText = $"{ClockWidget.Stamp(DateTime.UtcNow, "HH:mm:ss")}  {frame.Length} bytes  {addr}" +
         DescribeFragmentOutcome(routing, imageCheck);
       var frameNode = new TreeNode(nodeText);
@@ -2864,6 +2867,7 @@ namespace SkyRoof
     private static bool ShouldSaveImage(ImageProduct product)
     {
       bool rawJpeg = product.FragmentFormat == RawJpegMerge.Format;
+      bool marina = product.FragmentFormat == MarinaImageAssembler.Format;
 
       // something has to reach the disk: a picture to write, or fragments to archive. Until 2026-09-13
       // this read "no picture, nothing saved", which threw the fragments away with it — and the
@@ -2875,7 +2879,7 @@ namespace SkyRoof
       int floor = product.FragmentFormat != null && !rawJpeg ? 1 : MinFragmentsToSave;
 
       return product.FragmentsReceived >= floor
-        && (rawJpeg || product.Width > 0 && product.Height > 0);
+        && (rawJpeg || marina || product.Width > 0 && product.Height > 0);
     }
 
     private void ShowSsdvImage(ImageProduct product, DecodeSnapshot snapshot, Dictionary<int, TreeNode> imageNodes,
@@ -3011,7 +3015,8 @@ namespace SkyRoof
         string folder = Path.Combine(Utils.GetUserDataFolder(), "SsdvImages");
         Directory.CreateDirectory(folder);
         string sat = string.Concat((snapshot.Satellite?.name ?? "Unknown").Split(Path.GetInvalidFileNameChars()));
-        string path = Path.Combine(folder, $"{DateTime.Now:yyyyMMdd_HHmmss}_{sat}_{product.ImageId}.jpg");
+        string ext = MarinaImageAssembler.DetectFormat(product.Jpeg) == "png" ? ".png" : ".jpg";
+        string path = Path.Combine(folder, $"{DateTime.Now:yyyyMMdd_HHmmss}_{sat}_{product.ImageId}{ext}");
         // only when there is a picture: emission withholds one whose JPEG header was lost, and writing
         // those bytes anyway is what put three files that open in no decoder into this folder
         string? jpegPath = null;
@@ -3395,6 +3400,8 @@ namespace SkyRoof
         ? RawJpegMerge.Build(receptions, format, info.PassProduct.ImageId, info.PassProduct.Source)
         : format == Arica2ImageAssembler.Format
           ? Arica2ImageAssembler.Combine(receptions, info.PassProduct.ImageId, info.PassProduct.Source)
+        : format == MarinaImageAssembler.Format
+          ? MarinaImageAssembler.Combine(receptions, info.PassProduct.ImageId, info.PassProduct.Source)
           : SsdvMerge.Build(receptions, format, info.PassProduct.Source);
     }
 

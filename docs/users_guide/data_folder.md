@@ -56,8 +56,8 @@ SkyRoof keeps all of its data in the **data folder**.
     database. SSTV sidecars whose PNG is missing are skipped;
 - **SstvImages** - [SSTV images](recevie_sstv.md) decoded by the [Telemetry](telemetry_panel.md)
     panel, saved automatically as PNG files with a JSON metadata sidecar;
-- **SsdvImages** - [images received as SSDV packets or as raw JPEG fragments](receive_ssdv.md),
-    decoded by the [Telemetry](telemetry_panel.md) panel, saved automatically as JPEG files with a
+- **SsdvImages** - [images received as SSDV packets, raw JPEG fragments, ARICA-2 packets, or Marina IMG packets](receive_ssdv.md),
+    decoded by the [Telemetry](telemetry_panel.md) panel, saved automatically as JPEG or PNG files with a
     JSON metadata sidecar. The sidecar also holds the received packets, which is what lets a picture
     be [combined with its earlier receptions](receive_ssdv.md#combining-passes);
 - **Codec2Voice** - [Codec2 voice messages](receive_voice.md) decoded by the
