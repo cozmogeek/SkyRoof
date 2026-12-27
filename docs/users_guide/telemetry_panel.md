@@ -109,9 +109,23 @@ supported transmitter is selected, frames are decoded automatically and appear i
   where packets arrived with a weaker SNR. Frames imported from older logs often have no azimuth,
   elevation, or SNR, so they are left off the map.
 
+- The sky-map **Scale** list chooses how SNR is colored. **Fixed** uses a saved range, 0 to 15 dB
+  by default, and anything above the maximum is full intensity. **Percentile** scales between the
+  5th and 95th percentiles of the plotted packets, so a few very strong packets do not flatten the
+  rest of the map. **Full range** uses the lowest and highest SNR in the current plot. The gauge on
+  the right shows the SNR at each end of that scale.
+
+- The sky-map **Packets** list chooses which successful packets are drawn. **All packets** draws
+  every successful packet in the current view. **Tracked satellites only** keeps packets received while the rotator was tracking
+  that satellite, and **Untracked satellites only** keeps the rest. **Off-axis angle within** and
+  **Off-axis angle greater than** use the saved antenna pointing: a packet is kept when the angle
+  between the satellite and the antenna boresight is inside or outside the **Angle** value, 15° by
+  default. Off-axis filters ignore which satellite was being tracked, and they skip packets that
+  have no saved rotator position.
+
 - Right-click a **pass** and choose **Sky heatmap** to draw that pass alone. Each successful packet
   is a separate dot, colored by its SNR, with arrows along the track so the direction of travel is
-  clear.
+  clear. The same scale controls apply.
 
 - The **detail pane** on the right shows the contents of the pass or frame selected in the tree.
 

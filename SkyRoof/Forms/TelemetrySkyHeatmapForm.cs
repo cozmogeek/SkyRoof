@@ -7,29 +7,140 @@ namespace SkyRoof
   // polar sky heatmap of successfully decoded telemetry: hotter where the SNR was higher
   internal sealed class TelemetrySkyHeatmapForm : Form
   {
+    private readonly Settings settings;
     private readonly Panel drawPanel = new();
+    private readonly Panel optionsPanel = new();
+    private readonly FlowLayoutPanel scaleRow = new();
+    private readonly FlowLayoutPanel filterRow = new();
     private readonly Label statusLabel = new();
+    private readonly ComboBox scaleCombo = new();
+    private readonly NumericUpDown minBox = new();
+    private readonly NumericUpDown maxBox = new();
+    private readonly Label scaleLabel = new();
+    private readonly Label minLabel = new();
+    private readonly Label maxLabel = new();
+    private readonly Label minDbLabel = new();
+    private readonly Label maxDbLabel = new();
+    private readonly ComboBox filterCombo = new();
+    private readonly NumericUpDown angleBox = new();
+    private readonly Label packetsLabel = new();
+    private readonly Label angleLabel = new();
+    private readonly Label angleDegLabel = new();
+    private List<(double AzimuthDeg, double ElevationDeg, double SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg)> sourcePoints = new();
+    private List<(DateTime Utc, double AzimuthDeg, double ElevationDeg, double? SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg)> sourcePassPoints = new();
     private List<(double AzimuthDeg, double ElevationDeg, double SnrDb)> points = new();
     private List<(DateTime Utc, double AzimuthDeg, double ElevationDeg, double? SnrDb)> passPoints = new();
+    private string passTitle = "";
+    private int visibleFrames;
+    private int missingSky;
+    private int missingSnr;
     private Bitmap? heatmap;
     private int packetCount;
     private int skippedCount;
     private bool passMode;
-    private double snrMin;
-    private double snrMax;
+    private bool loadingOptions;
+    private int busyDepth;
+    private bool previousAppWaitCursor;
+    private double scaleMin;
+    private double scaleMax;
 
-    public TelemetrySkyHeatmapForm()
+    public TelemetrySkyHeatmapForm(Settings settings)
     {
+      this.settings = settings;
       Text = "Telemetry Sky Map";
       StartPosition = FormStartPosition.CenterParent;
       ShowInTaskbar = false;
       MinimizeBox = false;
-      MinimumSize = new Size(420, 480);
-      ClientSize = new Size(560, 620);
+      MinimumSize = new Size(640, 520);
+      ClientSize = new Size(780, 700);
       Font = new Font("Segoe UI", 9F);
+      AutoScaleDimensions = new SizeF(7F, 15F);
+      AutoScaleMode = AutoScaleMode.Font;
+
+      optionsPanel.Dock = DockStyle.Top;
+      optionsPanel.AutoSize = true;
+      optionsPanel.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+      optionsPanel.BackColor = Color.FromArgb(18, 24, 36);
+
+      void StyleOptionRow(FlowLayoutPanel row)
+      {
+        row.Dock = DockStyle.Top;
+        row.AutoSize = true;
+        row.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        row.WrapContents = true;
+        row.FlowDirection = FlowDirection.LeftToRight;
+        row.Padding = new Padding(10, 6, 10, 6);
+        row.BackColor = optionsPanel.BackColor;
+      }
+      StyleOptionRow(scaleRow);
+      StyleOptionRow(filterRow);
+
+      Color optionText = Color.FromArgb(210, 220, 230);
+      void StyleOptionLabel(Label label, string text, Padding margin)
+      {
+        label.Text = text;
+        label.AutoSize = true;
+        label.ForeColor = optionText;
+        label.Margin = margin;
+        label.Anchor = AnchorStyles.Left;
+      }
+
+      StyleOptionLabel(scaleLabel, "Scale", new Padding(0, 6, 8, 0));
+      StyleOptionLabel(minLabel, "Min", new Padding(16, 6, 8, 0));
+      StyleOptionLabel(minDbLabel, "dB", new Padding(4, 6, 0, 0));
+      StyleOptionLabel(maxLabel, "Max", new Padding(16, 6, 8, 0));
+      StyleOptionLabel(maxDbLabel, "dB", new Padding(4, 6, 0, 0));
+      StyleOptionLabel(packetsLabel, "Packets", new Padding(0, 6, 8, 0));
+      StyleOptionLabel(angleLabel, "Angle", new Padding(16, 6, 8, 0));
+      StyleOptionLabel(angleDegLabel, "°", new Padding(4, 6, 0, 0));
+
+      scaleCombo.DropDownStyle = ComboBoxStyle.DropDownList;
+      scaleCombo.Items.AddRange(["Fixed", "Percentile", "Full range"]);
+      scaleCombo.Width = 140;
+      scaleCombo.Margin = new Padding(0, 2, 0, 2);
+      scaleCombo.SelectedIndexChanged += (_, _) => ScaleOptionsChanged();
+
+      minBox.DecimalPlaces = 1;
+      minBox.Minimum = -20;
+      minBox.Maximum = 60;
+      minBox.Increment = 0.5M;
+      minBox.Width = 88;
+      minBox.Margin = new Padding(0, 2, 0, 2);
+      minBox.ValueChanged += (_, _) => ScaleOptionsChanged();
+
+      maxBox.DecimalPlaces = 1;
+      maxBox.Minimum = -20;
+      maxBox.Maximum = 60;
+      maxBox.Increment = 0.5M;
+      maxBox.Width = 88;
+      maxBox.Margin = new Padding(0, 2, 0, 2);
+      maxBox.ValueChanged += (_, _) => ScaleOptionsChanged();
+
+      filterCombo.DropDownStyle = ComboBoxStyle.DropDownList;
+      filterCombo.Width = 280;
+      filterCombo.Margin = new Padding(0, 2, 0, 2);
+      filterCombo.SelectedIndexChanged += (_, _) => PacketFilterChanged();
+
+      angleBox.DecimalPlaces = 1;
+      angleBox.Minimum = 0;
+      angleBox.Maximum = 180;
+      angleBox.Increment = 1;
+      angleBox.Width = 72;
+      angleBox.Margin = new Padding(0, 2, 0, 2);
+      angleBox.ValueChanged += (_, _) => PacketFilterChanged();
+
+      scaleRow.Controls.AddRange([
+        scaleLabel, scaleCombo, minLabel, minBox, minDbLabel, maxLabel, maxBox, maxDbLabel
+      ]);
+      filterRow.Controls.AddRange([
+        packetsLabel, filterCombo, angleLabel, angleBox, angleDegLabel
+      ]);
+      optionsPanel.Controls.Add(filterRow);
+      optionsPanel.Controls.Add(scaleRow);
+      UpdateFilterItems();
 
       statusLabel.Dock = DockStyle.Bottom;
-      statusLabel.Height = 48;
+      statusLabel.Height = 64;
       statusLabel.Padding = new Padding(8, 6, 8, 6);
       statusLabel.TextAlign = ContentAlignment.MiddleLeft;
 
@@ -40,74 +151,349 @@ namespace SkyRoof
       drawPanel.Resize += (_, _) => drawPanel.Invalidate();
 
       Controls.Add(drawPanel);
+      Controls.Add(optionsPanel);
       Controls.Add(statusLabel);
+      LoadScaleOptions();
     }
 
-    public void ShowPoints(IReadOnlyList<(double AzimuthDeg, double ElevationDeg, double SnrDb)> skyPoints,
+    private void LoadScaleOptions()
+    {
+      loadingOptions = true;
+      try
+      {
+        scaleCombo.SelectedIndex = settings.Telemetry.HeatmapScale switch
+        {
+          TelemetryHeatmapScale.Percentile => 1,
+          TelemetryHeatmapScale.FullRange => 2,
+          _ => 0
+        };
+        minBox.Value = ClampBox(minBox, settings.Telemetry.HeatmapSnrMinDb);
+        maxBox.Value = ClampBox(maxBox, settings.Telemetry.HeatmapSnrMaxDb);
+        if (minBox.Value >= maxBox.Value)
+        {
+          minBox.Value = 0;
+          maxBox.Value = 15;
+        }
+        if (settings.Telemetry.HeatmapRotatorTrackedOnly &&
+            settings.Telemetry.HeatmapPacketFilter == TelemetryHeatmapPacketFilter.All)
+          settings.Telemetry.HeatmapPacketFilter = TelemetryHeatmapPacketFilter.Tracked;
+        angleBox.Value = ClampBox(angleBox, settings.Telemetry.HeatmapOffAxisDeg);
+        UpdateFilterItems();
+        filterCombo.SelectedIndex = settings.Telemetry.HeatmapPacketFilter switch
+        {
+          TelemetryHeatmapPacketFilter.Tracked => 1,
+          TelemetryHeatmapPacketFilter.Untracked => 2,
+          TelemetryHeatmapPacketFilter.OffAxisWithin => 3,
+          TelemetryHeatmapPacketFilter.OffAxisGreater => 4,
+          _ => 0
+        };
+        UpdateFixedInputs();
+        UpdateFilterInputs();
+      }
+      finally { loadingOptions = false; }
+    }
+
+    private static decimal ClampBox(NumericUpDown box, double value) =>
+      Math.Clamp((decimal)value, box.Minimum, box.Maximum);
+
+    private void UpdateFixedInputs()
+    {
+      bool fixedScale = scaleCombo.SelectedIndex == 0;
+      minBox.Enabled = fixedScale;
+      maxBox.Enabled = fixedScale;
+      minLabel.Enabled = fixedScale;
+      maxLabel.Enabled = fixedScale;
+      minDbLabel.Enabled = fixedScale;
+      maxDbLabel.Enabled = fixedScale;
+    }
+
+    private void UpdateFilterItems()
+    {
+      string angle = $"{angleBox.Value:0.#}";
+      string[] items =
+      [
+        "All packets",
+        "Tracked satellites only",
+        "Untracked satellites only",
+        $"Off-axis angle within {angle}°",
+        $"Off-axis angle greater than {angle}°"
+      ];
+      int selected = filterCombo.SelectedIndex;
+      filterCombo.Items.Clear();
+      filterCombo.Items.AddRange(items);
+      if (selected >= 0 && selected < items.Length) filterCombo.SelectedIndex = selected;
+    }
+
+    private void UpdateFilterInputs()
+    {
+      angleBox.Enabled = filterCombo.SelectedIndex is 3 or 4;
+    }
+
+    private void ScaleOptionsChanged()
+    {
+      if (loadingOptions) return;
+      if (minBox.Value >= maxBox.Value)
+      {
+        loadingOptions = true;
+        try
+        {
+          if (minBox.Focused) maxBox.Value = Math.Min(maxBox.Maximum, minBox.Value + minBox.Increment);
+          else minBox.Value = Math.Max(minBox.Minimum, maxBox.Value - maxBox.Increment);
+        }
+        finally { loadingOptions = false; }
+      }
+
+      settings.Telemetry.HeatmapScale = scaleCombo.SelectedIndex switch
+      {
+        1 => TelemetryHeatmapScale.Percentile,
+        2 => TelemetryHeatmapScale.FullRange,
+        _ => TelemetryHeatmapScale.Fixed
+      };
+      settings.Telemetry.HeatmapSnrMinDb = (double)minBox.Value;
+      settings.Telemetry.HeatmapSnrMaxDb = (double)maxBox.Value;
+      RunBusy(() =>
+      {
+        settings.SaveToFile();
+        UpdateFixedInputs();
+        RebuildPlot();
+      });
+    }
+
+    private void PacketFilterChanged()
+    {
+      if (loadingOptions) return;
+      settings.Telemetry.HeatmapPacketFilter = filterCombo.SelectedIndex switch
+      {
+        1 => TelemetryHeatmapPacketFilter.Tracked,
+        2 => TelemetryHeatmapPacketFilter.Untracked,
+        3 => TelemetryHeatmapPacketFilter.OffAxisWithin,
+        4 => TelemetryHeatmapPacketFilter.OffAxisGreater,
+        _ => TelemetryHeatmapPacketFilter.All
+      };
+      settings.Telemetry.HeatmapOffAxisDeg = (double)angleBox.Value;
+      settings.Telemetry.HeatmapRotatorTrackedOnly = false;
+      RunBusy(() =>
+      {
+        settings.SaveToFile();
+        loadingOptions = true;
+        try { UpdateFilterItems(); }
+        finally { loadingOptions = false; }
+        UpdateFilterInputs();
+        RebuildPlot();
+      });
+    }
+
+    private void RunBusy(Action action)
+    {
+      busyDepth++;
+      if (busyDepth == 1)
+      {
+        previousAppWaitCursor = Application.UseWaitCursor;
+        UseWaitCursor = true;
+        Application.UseWaitCursor = true;
+        Cursor.Current = Cursors.WaitCursor;
+        if (IsHandleCreated) Update();
+      }
+      try
+      {
+        action();
+        if (IsHandleCreated)
+        {
+          drawPanel.Update();
+          Update();
+        }
+      }
+      finally
+      {
+        busyDepth--;
+        if (busyDepth == 0)
+        {
+          UseWaitCursor = false;
+          Application.UseWaitCursor = previousAppWaitCursor;
+          Cursor.Current = previousAppWaitCursor ? Cursors.WaitCursor : Cursors.Default;
+        }
+      }
+    }
+
+    public void ShowPoints(
+      IReadOnlyList<(double AzimuthDeg, double ElevationDeg, double SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg)> skyPoints,
       int visibleFrames, int missingSky, int missingSnr)
     {
       passMode = false;
       Text = "Telemetry Sky Map";
-      points = skyPoints.ToList();
-      passPoints.Clear();
-      packetCount = points.Count;
-      skippedCount = missingSky;
-      SetSnrRange(points.Select(p => p.SnrDb));
-      heatmap?.Dispose();
-      heatmap = packetCount > 0 ? BuildHeatmap(points) : null;
-      statusLabel.Text = packetCount == 0
-        ? "No visible frames have a successful decode, a saved azimuth/elevation, and an SNR."
-        : $"{packetCount} successful packets from the visible telemetry, colored by SNR" +
-          SnrRangeText() +
-          (missingSky > 0 ? $"; {missingSky} visible frames had no sky position" : "") +
-          (missingSnr > 0 ? $"; {missingSnr} had no SNR" : "") +
-          $". {visibleFrames} frames are in the current view.";
-      drawPanel.Invalidate();
+      sourcePoints = skyPoints.ToList();
+      sourcePassPoints.Clear();
+      this.visibleFrames = visibleFrames;
+      this.missingSky = missingSky;
+      this.missingSnr = missingSnr;
+      RunBusy(() =>
+      {
+        LoadScaleOptions();
+        RebuildPlot();
+      });
     }
 
     public void ShowPassTrack(string passTitle,
-      IReadOnlyList<(DateTime Utc, double AzimuthDeg, double ElevationDeg, double? SnrDb)> skyPoints, int missingSky)
+      IReadOnlyList<(DateTime Utc, double AzimuthDeg, double ElevationDeg, double? SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg)> skyPoints,
+      int missingSky)
     {
       passMode = true;
       Text = "Pass Sky Map";
-      passPoints = skyPoints.ToList();
-      points.Clear();
-      packetCount = passPoints.Count;
-      skippedCount = missingSky;
-      SetSnrRange(passPoints.Where(p => p.SnrDb is double).Select(p => p.SnrDb!.Value));
-      heatmap?.Dispose();
-      heatmap = null;
-      int missingSnr = passPoints.Count(p => p.SnrDb == null);
-      statusLabel.Text = packetCount == 0
-        ? $"{passTitle}: no successful packets in this pass have a saved azimuth/elevation."
-        : $"{passTitle}: {packetCount} packets, colored by SNR" + SnrRangeText() +
-          ". Arrows show the direction of travel." +
-          (missingSky > 0 ? $" {missingSky} frames had no sky position." : "") +
-          (missingSnr > 0 ? $" {missingSnr} packets had no SNR." : "");
+      this.passTitle = passTitle;
+      sourcePassPoints = skyPoints.ToList();
+      sourcePoints.Clear();
+      this.missingSky = missingSky;
+      RunBusy(() =>
+      {
+        LoadScaleOptions();
+        RebuildPlot();
+      });
+    }
+
+    private void RebuildPlot()
+    {
+      if (passMode)
+      {
+        passPoints = sourcePassPoints
+          .Where(p => PacketMatches(p.RotatorTracked, p.AzimuthDeg, p.ElevationDeg, p.RotatorAzimuthDeg, p.RotatorElevationDeg))
+          .Select(p => (p.Utc, p.AzimuthDeg, p.ElevationDeg, p.SnrDb))
+          .ToList();
+        points.Clear();
+        packetCount = passPoints.Count;
+        skippedCount = missingSky;
+        ApplyScale();
+        heatmap?.Dispose();
+        heatmap = null;
+        int shownMissingSnr = passPoints.Count(p => p.SnrDb == null);
+        statusLabel.Text = packetCount == 0
+          ? $"{passTitle}: no {FilterNoun()} in this pass have a saved sky position."
+          : $"{passTitle}: {packetCount} {FilterNoun()}, colored by SNR" +
+            SnrRangeText() +
+            ". Arrows show the direction of travel." +
+            (skippedCount > 0 && FilterIsAll() ? $" {skippedCount} frames had no sky position." : "") +
+            (shownMissingSnr > 0 ? $" {shownMissingSnr} packets had no SNR." : "");
+      }
+      else
+      {
+        points = sourcePoints
+          .Where(p => PacketMatches(p.RotatorTracked, p.AzimuthDeg, p.ElevationDeg, p.RotatorAzimuthDeg, p.RotatorElevationDeg))
+          .Select(p => (p.AzimuthDeg, p.ElevationDeg, p.SnrDb))
+          .ToList();
+        passPoints.Clear();
+        packetCount = points.Count;
+        skippedCount = missingSky;
+        ApplyScale();
+        heatmap?.Dispose();
+        heatmap = packetCount > 0 ? BuildHeatmap(points) : null;
+        statusLabel.Text = packetCount == 0
+          ? (FilterIsAll()
+            ? EmptySkyMessage(visibleFrames, missingSky, missingSnr)
+            : $"No {FilterNoun()} in the current view have a saved sky position and SNR.")
+          : $"{packetCount} successful {FilterNoun()} from the visible telemetry, colored by SNR" +
+            SnrRangeText() +
+            (FilterIsAll() && missingSky > 0 ? $"; {missingSky} visible frames had no sky position" : "") +
+            (FilterIsAll() && missingSnr > 0 ? $"; {missingSnr} had no SNR" : "") +
+            $". {visibleFrames} frames are in the current view.";
+      }
       drawPanel.Invalidate();
     }
 
-    private void SetSnrRange(IEnumerable<double> snrs)
+    private bool FilterIsAll() => settings.Telemetry.HeatmapPacketFilter == TelemetryHeatmapPacketFilter.All;
+
+    private string FilterNoun() => settings.Telemetry.HeatmapPacketFilter switch
     {
-      var values = snrs.ToList();
-      if (values.Count == 0)
+      TelemetryHeatmapPacketFilter.Tracked => "tracked-satellite packets",
+      TelemetryHeatmapPacketFilter.Untracked => "untracked-satellite packets",
+      TelemetryHeatmapPacketFilter.OffAxisWithin => $"packets within {settings.Telemetry.HeatmapOffAxisDeg:0.#}° of boresight",
+      TelemetryHeatmapPacketFilter.OffAxisGreater => $"packets more than {settings.Telemetry.HeatmapOffAxisDeg:0.#}° off boresight",
+      _ => "packets"
+    };
+
+    private bool PacketMatches(bool tracked, double satAz, double satEl, double? rotAz, double? rotEl) =>
+      settings.Telemetry.HeatmapPacketFilter switch
       {
-        snrMin = 0;
-        snrMax = 0;
-        return;
-      }
-      snrMin = values.Min();
-      snrMax = values.Max();
+        TelemetryHeatmapPacketFilter.Tracked => tracked,
+        TelemetryHeatmapPacketFilter.Untracked => !tracked,
+        TelemetryHeatmapPacketFilter.OffAxisWithin =>
+          OffAxisDeg(satAz, satEl, rotAz, rotEl) is double within && within <= settings.Telemetry.HeatmapOffAxisDeg,
+        TelemetryHeatmapPacketFilter.OffAxisGreater =>
+          OffAxisDeg(satAz, satEl, rotAz, rotEl) is double greater && greater > settings.Telemetry.HeatmapOffAxisDeg,
+        _ => true
+      };
+
+    private static double? OffAxisDeg(double satAz, double satEl, double? rotAz, double? rotEl)
+    {
+      if (rotAz is not double antennaAz || rotEl is not double antennaEl) return null;
+      double az1 = satAz * Math.PI / 180;
+      double el1 = satEl * Math.PI / 180;
+      double az2 = antennaAz * Math.PI / 180;
+      double el2 = antennaEl * Math.PI / 180;
+      double cos = Math.Sin(el1) * Math.Sin(el2) + Math.Cos(el1) * Math.Cos(el2) * Math.Cos(az1 - az2);
+      return Math.Acos(Math.Clamp(cos, -1, 1)) * 180 / Math.PI;
     }
 
-    private string SnrRangeText() =>
-      snrMax > snrMin ? $" ({snrMin:F1} to {snrMax:F1} dB)" :
-      packetCount > 0 ? $" ({snrMin:F1} dB)" : "";
+    private static string EmptySkyMessage(int visibleFrames, int missingSky, int missingSnr)
+    {
+      if (visibleFrames == 0)
+        return "No frames are in the current view.";
+      if (missingSky == 0 && missingSnr == 0)
+        return "None of the visible frames decoded successfully.";
+      if (missingSnr == 0)
+        return "Successful frames in this view have no saved azimuth and elevation.";
+      if (missingSky == 0)
+        return "Successful frames in this view have no SNR.";
+      return "Successful frames in this view are missing a sky position or SNR.";
+    }
+
+    private void ApplyScale()
+    {
+      var values = CurrentSnrs();
+      switch (settings.Telemetry.HeatmapScale)
+      {
+        case TelemetryHeatmapScale.Percentile when values.Count > 0:
+          scaleMin = Percentile(values, 0.05);
+          scaleMax = Percentile(values, 0.95);
+          break;
+        case TelemetryHeatmapScale.FullRange when values.Count > 0:
+          scaleMin = values.Min();
+          scaleMax = values.Max();
+          break;
+        default:
+          scaleMin = settings.Telemetry.HeatmapSnrMinDb;
+          scaleMax = settings.Telemetry.HeatmapSnrMaxDb;
+          break;
+      }
+      if (scaleMax <= scaleMin) scaleMax = scaleMin + 0.1;
+    }
+
+    private List<double> CurrentSnrs() => passMode
+      ? passPoints.Where(p => p.SnrDb is double).Select(p => p.SnrDb!.Value).OrderBy(v => v).ToList()
+      : points.Select(p => p.SnrDb).OrderBy(v => v).ToList();
+
+    private static double Percentile(List<double> sorted, double percentile)
+    {
+      if (sorted.Count == 1) return sorted[0];
+      double index = percentile * (sorted.Count - 1);
+      int lo = (int)Math.Floor(index);
+      int hi = Math.Min(sorted.Count - 1, lo + 1);
+      double frac = index - lo;
+      return sorted[lo] + (sorted[hi] - sorted[lo]) * frac;
+    }
+
+    private string SnrRangeText()
+    {
+      var values = CurrentSnrs();
+      if (values.Count == 0) return "";
+      double lo = values[0];
+      double hi = values[^1];
+      return hi > lo ? $" ({lo:F1} to {hi:F1} dB)" : $" ({lo:F1} dB)";
+    }
 
     private float SnrT(double snr)
     {
-      if (snrMax <= snrMin) return 1;
-      return 0.15f + 0.85f * (float)((snr - snrMin) / (snrMax - snrMin));
+      if (snr <= scaleMin) return 0.15f;
+      if (snr >= scaleMax) return 1;
+      return 0.15f + 0.85f * (float)((snr - scaleMin) / (scaleMax - scaleMin));
     }
 
     protected override void Dispose(bool disposing)
@@ -123,11 +509,15 @@ namespace SkyRoof
       g.Clear(drawPanel.BackColor);
 
       var sizeN = g.MeasureString("N", Font);
-      float legendWidth = 28;
+      var legendLabel = g.MeasureString($"{scaleMax:F1} dB", Font);
+      float legendBar = 28;
+      float legendWidth = Math.Max(legendBar,
+        Math.Max(legendLabel.Width, g.MeasureString($"{scaleMin:F1} dB", Font).Width));
       float pad = 16;
+      float labelBand = Math.Max(sizeN.Height, legendLabel.Height) + 6;
       float radius = Math.Min(
         (drawPanel.Width - legendWidth - pad * 3 - sizeN.Width * 2) / 2,
-        (drawPanel.Height - pad * 2 - sizeN.Height * 2) / 2);
+        (drawPanel.Height - pad * 2 - labelBand * 2) / 2);
       if (radius < 20) return;
 
       var center = new PointF(
@@ -175,7 +565,8 @@ namespace SkyRoof
       g.DrawString("E", Font, labelBrush, center.X + radius + 4, center.Y - sizeN.Height / 2);
       g.DrawString("W", Font, labelBrush, center.X - radius - sizeN.Width - 4, center.Y - sizeN.Height / 2);
 
-      DrawLegend(g, drawPanel.Width - legendWidth - pad, center.Y - radius, legendWidth, radius * 2);
+      float legendX = drawPanel.Width - legendWidth - pad;
+      DrawLegend(g, legendX + (legendWidth - legendBar) / 2, center.Y - radius, legendBar, radius * 2, legendX, legendWidth);
     }
 
     private void DrawPassPackets(Graphics g, PointF center, float radius)
@@ -253,7 +644,7 @@ namespace SkyRoof
         center.Y - (float)(radius * ro * Math.Sin(phi)));
     }
 
-    private void DrawLegend(Graphics g, float x, float y, float width, float height)
+    private void DrawLegend(Graphics g, float x, float y, float width, float height, float labelX, float labelWidth)
     {
       using var bmp = new Bitmap(1, 64);
       for (int i = 0; i < 64; i++)
@@ -262,8 +653,12 @@ namespace SkyRoof
       using var pen = new Pen(Color.FromArgb(160, 190, 210));
       g.DrawRectangle(pen, x, y, width, height);
       using var brush = new SolidBrush(Color.FromArgb(210, 220, 230));
-      g.DrawString("high", Font, brush, x - 4, y - 16);
-      g.DrawString("low", Font, brush, x - 2, y + height + 2);
+      string high = $"{scaleMax:F1} dB";
+      string low = $"{scaleMin:F1} dB";
+      var highSize = g.MeasureString(high, Font);
+      var lowSize = g.MeasureString(low, Font);
+      g.DrawString(high, Font, brush, labelX + labelWidth / 2 - highSize.Width / 2, y - highSize.Height - 4);
+      g.DrawString(low, Font, brush, labelX + labelWidth / 2 - lowSize.Width / 2, y + height + 4);
     }
 
     private Bitmap BuildHeatmap(List<(double AzimuthDeg, double ElevationDeg, double SnrDb)> skyPoints)

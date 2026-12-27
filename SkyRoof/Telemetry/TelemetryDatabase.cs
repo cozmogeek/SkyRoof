@@ -490,21 +490,21 @@ ORDER BY utc, id";
     }
 
     // frame sky positions for the telemetry heatmap. CRC and coordinates are filtered by the panel
-    public List<(long Id, double? AzimuthDeg, double? ElevationDeg, int? CrcValid, string? Crc, double? SnrDb)>
+    public List<(long Id, double? AzimuthDeg, double? ElevationDeg, int? CrcValid, string? Crc, double? SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg)>
       LoadFrameSkyInfo(DateTime? sinceUtc, string? satKey)
     {
       lock (gate)
       {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = @"
-SELECT id, azimuth, elevation, crc_valid, crc, snr_db
+SELECT id, azimuth, elevation, crc_valid, crc, snr_db, rotator_tracking, rotator_azimuth, rotator_elevation
 FROM entries
 WHERE kind = 'frame'
   AND ($since IS NULL OR utc >= $since)
   AND ($sat IS NULL OR sat_id = $sat OR ($sat = 'terrestrial' AND (sat_id IS NULL OR sat_id = '')))";
         cmd.Parameters.AddWithValue("$since", sinceUtc is DateTime t ? Iso(t) : (object)DBNull.Value);
         cmd.Parameters.AddWithValue("$sat", (object?)satKey ?? DBNull.Value);
-        var list = new List<(long, double?, double?, int?, string?, double?)>();
+        var list = new List<(long, double?, double?, int?, string?, double?, bool, double?, double?)>();
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
@@ -514,25 +514,28 @@ WHERE kind = 'frame'
             reader.IsDBNull(2) ? null : reader.GetDouble(2),
             reader.IsDBNull(3) ? null : reader.GetInt32(3),
             reader.IsDBNull(4) ? null : reader.GetString(4),
-            reader.IsDBNull(5) ? null : reader.GetDouble(5)));
+            reader.IsDBNull(5) ? null : reader.GetDouble(5),
+            !reader.IsDBNull(6) && reader.GetInt32(6) != 0,
+            reader.IsDBNull(7) ? null : reader.GetDouble(7),
+            reader.IsDBNull(8) ? null : reader.GetDouble(8)));
         }
         return list;
       }
     }
 
-    public List<(long Id, DateTime Utc, double? AzimuthDeg, double? ElevationDeg, int? CrcValid, string? Crc, double? SnrDb)>
+    public List<(long Id, DateTime Utc, double? AzimuthDeg, double? ElevationDeg, int? CrcValid, string? Crc, double? SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg)>
       LoadPassFrameSkyInfo(long passId)
     {
       lock (gate)
       {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = @"
-SELECT id, utc, azimuth, elevation, crc_valid, crc, snr_db
+SELECT id, utc, azimuth, elevation, crc_valid, crc, snr_db, rotator_tracking, rotator_azimuth, rotator_elevation
 FROM entries
 WHERE kind = 'frame' AND pass_id = $pass
 ORDER BY utc, id";
         cmd.Parameters.AddWithValue("$pass", passId);
-        var list = new List<(long, DateTime, double?, double?, int?, string?, double?)>();
+        var list = new List<(long, DateTime, double?, double?, int?, string?, double?, bool, double?, double?)>();
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
@@ -543,7 +546,10 @@ ORDER BY utc, id";
             reader.IsDBNull(3) ? null : reader.GetDouble(3),
             reader.IsDBNull(4) ? null : reader.GetInt32(4),
             reader.IsDBNull(5) ? null : reader.GetString(5),
-            reader.IsDBNull(6) ? null : reader.GetDouble(6)));
+            reader.IsDBNull(6) ? null : reader.GetDouble(6),
+            !reader.IsDBNull(7) && reader.GetInt32(7) != 0,
+            reader.IsDBNull(8) ? null : reader.GetDouble(8),
+            reader.IsDBNull(9) ? null : reader.GetDouble(9)));
         }
         return list;
       }

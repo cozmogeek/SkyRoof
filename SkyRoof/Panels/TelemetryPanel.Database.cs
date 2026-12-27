@@ -293,7 +293,7 @@ namespace SkyRoof
     private void ShowSkyHeatmap()
     {
       var visible = CollectVisibleFrameIds();
-      var points = new List<(double AzimuthDeg, double ElevationDeg, double SnrDb)>();
+      var points = new List<(double AzimuthDeg, double ElevationDeg, double SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg)>();
       int visibleFrames = 0;
       int missingSky = 0;
       int missingSnr = 0;
@@ -305,7 +305,7 @@ namespace SkyRoof
         if (row.AzimuthDeg is double az && row.ElevationDeg is double el && el >= 0 && el <= 90)
         {
           if (row.SnrDb is double snr && !double.IsNaN(snr))
-            points.Add((az, el, snr));
+            points.Add((az, el, snr, row.RotatorTracked, row.RotatorAzimuthDeg, row.RotatorElevationDeg));
           else
             missingSnr++;
         }
@@ -314,7 +314,7 @@ namespace SkyRoof
       }
 
       if (SkyHeatmapForm == null || SkyHeatmapForm.IsDisposed)
-        SkyHeatmapForm = new TelemetrySkyHeatmapForm();
+        SkyHeatmapForm = new TelemetrySkyHeatmapForm(ctx.Settings);
       SkyHeatmapForm.ShowPoints(points, visibleFrames, missingSky, missingSnr);
       if (!SkyHeatmapForm.Visible) SkyHeatmapForm.Show(this);
       else SkyHeatmapForm.BringToFront();
@@ -875,19 +875,20 @@ namespace SkyRoof
 
     private void ShowPassHeatmap(TreeNode passNode, TxPassInfo info)
     {
-      var points = new List<(DateTime Utc, double AzimuthDeg, double ElevationDeg, double? SnrDb)>();
+      var points = new List<(DateTime Utc, double AzimuthDeg, double ElevationDeg, double? SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg)>();
       int missingSky = 0;
       foreach (var row in TelemetryDb!.LoadPassFrameSkyInfo(info.DbPassId))
       {
         if (!IsSuccessfulFrame(row.CrcValid, row.Crc)) continue;
         if (row.AzimuthDeg is double az && row.ElevationDeg is double el && el >= 0 && el <= 90)
-          points.Add((row.Utc, az, el, row.SnrDb is double snr && !double.IsNaN(snr) ? snr : null));
+          points.Add((row.Utc, az, el, row.SnrDb is double snr && !double.IsNaN(snr) ? snr : null,
+            row.RotatorTracked, row.RotatorAzimuthDeg, row.RotatorElevationDeg));
         else
           missingSky++;
       }
 
       if (PassHeatmapForm == null || PassHeatmapForm.IsDisposed)
-        PassHeatmapForm = new TelemetrySkyHeatmapForm();
+        PassHeatmapForm = new TelemetrySkyHeatmapForm(ctx.Settings);
       PassHeatmapForm.ShowPassTrack(passNode.Text, points, missingSky);
       if (!PassHeatmapForm.Visible) PassHeatmapForm.Show(this);
       else PassHeatmapForm.BringToFront();

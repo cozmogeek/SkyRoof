@@ -36,6 +36,22 @@ namespace SkyRoof
     All = 0,
   }
 
+  public enum TelemetryHeatmapScale
+  {
+    Fixed,
+    Percentile,
+    FullRange,
+  }
+
+  public enum TelemetryHeatmapPacketFilter
+  {
+    All,
+    Tracked,
+    Untracked,
+    OffAxisWithin,
+    OffAxisGreater,
+  }
+
   public class TelemetrySettings
   {
     public const int DefaultBackgroundDecoderLimit = 8;
@@ -117,6 +133,24 @@ namespace SkyRoof
 
     [Browsable(false)]
     public TelemetryAgeFilter ViewAgeFilter { get; set; } = TelemetryAgeFilter.Days7;
+
+    [Browsable(false)]
+    public TelemetryHeatmapScale HeatmapScale { get; set; } = TelemetryHeatmapScale.Fixed;
+
+    [Browsable(false)]
+    public double HeatmapSnrMinDb { get; set; } = 0;
+
+    [Browsable(false)]
+    public double HeatmapSnrMaxDb { get; set; } = 15;
+
+    [Browsable(false)]
+    public bool HeatmapRotatorTrackedOnly { get; set; }
+
+    [Browsable(false)]
+    public TelemetryHeatmapPacketFilter HeatmapPacketFilter { get; set; } = TelemetryHeatmapPacketFilter.All;
+
+    [Browsable(false)]
+    public double HeatmapOffAxisDeg { get; set; } = 15;
 
 
     public override string ToString() { return string.Empty; }
