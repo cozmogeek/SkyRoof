@@ -52,6 +52,20 @@ namespace SkyRoof
     OffAxisGreater,
   }
 
+  public enum TelemetryHeatmapGraph
+  {
+    Sky,
+    AntennaRelative,
+  }
+
+  public enum TelemetryHeatmapBand
+  {
+    TwoMeter,
+    SeventyCm,
+    Other,
+    Unknown,
+  }
+
   public class TelemetrySettings
   {
     public const int DefaultBackgroundDecoderLimit = 8;
@@ -151,6 +165,9 @@ namespace SkyRoof
 
     [Browsable(false)]
     public double HeatmapOffAxisDeg { get; set; } = 15;
+
+    [Browsable(false)]
+    public TelemetryHeatmapGraph HeatmapGraph { get; set; } = TelemetryHeatmapGraph.Sky;
 
 
     public override string ToString() { return string.Empty; }

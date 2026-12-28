@@ -112,6 +112,15 @@ supported transmitter is selected, frames are decoded automatically and appear i
   where packets arrived with a weaker SNR. Frames imported from older logs often have no azimuth,
   elevation, or SNR, so they are left off the map.
 
+- The sky-map **Graph** list chooses the plot. **Sky SNR** is the azimuth-elevation sky map.
+  **Antenna-relative SNR** places each packet in the antenna's own coordinates, with the boom
+  as the reference. The satellite direction is rotated into that frame: Forward along the boom,
+  Right horizontal, and Up perpendicular to the boom. The off-boresight angle is the distance
+  from the center, and the roll around the boom is the angle around the center. Front maps cover
+  0–90° off boresight and rear maps cover 90–180°, which keeps the rear pattern in its own disk.
+  **2 m** and **70 cm** are drawn on separate rows so the two antennas can be compared. Packets
+  with no saved rotator position are left off this graph.
+
 - The sky-map **Scale** list chooses how SNR is colored. **Fixed** uses a saved range, 0 to 15 dB
   by default, and anything above the maximum is full intensity. **Percentile** scales between the
   5th and 95th percentiles of the plotted packets, so a few very strong packets do not flatten the
@@ -128,7 +137,8 @@ supported transmitter is selected, frames are decoded automatically and appear i
 
 - Right-click a **pass** and choose **Sky heatmap** to draw that pass alone. Each successful packet
   is a separate dot, colored by its SNR, with arrows along the track so the direction of travel is
-  clear. The same scale controls apply.
+  clear. The same Graph, Scale, and Packets controls apply, including the antenna-relative front
+  and rear maps.
 
 - The **detail pane** on the right shows the contents of the pass or frame selected in the tree.
 

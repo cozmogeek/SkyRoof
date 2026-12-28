@@ -293,7 +293,7 @@ namespace SkyRoof
     private void ShowSkyHeatmap()
     {
       var visible = CollectVisibleFrameIds();
-      var points = new List<(double AzimuthDeg, double ElevationDeg, double SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg)>();
+      var points = new List<(double AzimuthDeg, double ElevationDeg, double SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg, TelemetryHeatmapBand Band)>();
       int visibleFrames = 0;
       int missingSky = 0;
       int missingSnr = 0;
@@ -305,7 +305,8 @@ namespace SkyRoof
         if (row.AzimuthDeg is double az && row.ElevationDeg is double el && el >= 0 && el <= 90)
         {
           if (row.SnrDb is double snr && !double.IsNaN(snr))
-            points.Add((az, el, snr, row.RotatorTracked, row.RotatorAzimuthDeg, row.RotatorElevationDeg));
+            points.Add((az, el, snr, row.RotatorTracked, row.RotatorAzimuthDeg, row.RotatorElevationDeg,
+              HeatmapBandForFrame(row.SatId, row.Norad, row.TransmitterUuid, row.TerrestrialHz)));
           else
             missingSnr++;
         }
@@ -875,14 +876,15 @@ namespace SkyRoof
 
     private void ShowPassHeatmap(TreeNode passNode, TxPassInfo info)
     {
-      var points = new List<(DateTime Utc, double AzimuthDeg, double ElevationDeg, double? SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg)>();
+      var points = new List<(DateTime Utc, double AzimuthDeg, double ElevationDeg, double? SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg, TelemetryHeatmapBand Band)>();
       int missingSky = 0;
       foreach (var row in TelemetryDb!.LoadPassFrameSkyInfo(info.DbPassId))
       {
         if (!IsSuccessfulFrame(row.CrcValid, row.Crc)) continue;
         if (row.AzimuthDeg is double az && row.ElevationDeg is double el && el >= 0 && el <= 90)
           points.Add((row.Utc, az, el, row.SnrDb is double snr && !double.IsNaN(snr) ? snr : null,
-            row.RotatorTracked, row.RotatorAzimuthDeg, row.RotatorElevationDeg));
+            row.RotatorTracked, row.RotatorAzimuthDeg, row.RotatorElevationDeg,
+            HeatmapBandForFrame(row.SatId, row.Norad, row.TransmitterUuid, row.TerrestrialHz)));
         else
           missingSky++;
       }
@@ -1057,6 +1059,37 @@ namespace SkyRoof
       if (norad is int n)
         return ctx.SatnogsDb.Satellites.FirstOrDefault(s => s.norad_cat_id == n);
       return null;
+    }
+
+    private TelemetryHeatmapBand HeatmapBandForFrame(string? satId, int? norad, string? uuid, double terrestrialHz) =>
+      HeatmapBandFromHz(DownlinkHzForFrame(satId, norad, uuid, terrestrialHz));
+
+    private double? DownlinkHzForFrame(string? satId, int? norad, string? uuid, double terrestrialHz)
+    {
+      if (terrestrialHz > 0) return terrestrialHz;
+      var sat = FindSatellite(satId, norad);
+      if (sat == null) return null;
+      if (!string.IsNullOrEmpty(uuid))
+      {
+        var tx = sat.Transmitters.FirstOrDefault(t => t.uuid == uuid);
+        if (tx?.downlink_low is long hz && hz > 0) return hz;
+      }
+      var freqs = sat.Transmitters
+        .Where(t => t.downlink_low is > 0)
+        .Select(t => (double)t.downlink_low!)
+        .Distinct()
+        .ToList();
+      if (freqs.Count == 0) return null;
+      var bands = freqs.Select(f => HeatmapBandFromHz(f)).Distinct().ToList();
+      return bands.Count == 1 ? freqs[0] : null;
+    }
+
+    private static TelemetryHeatmapBand HeatmapBandFromHz(double? hz)
+    {
+      if (hz is not double f || f <= 0) return TelemetryHeatmapBand.Unknown;
+      if (SatnogsDbTransmitter.IsVhfFrequency(f)) return TelemetryHeatmapBand.TwoMeter;
+      if (SatnogsDbTransmitter.IsUhfFrequency(f)) return TelemetryHeatmapBand.SeventyCm;
+      return TelemetryHeatmapBand.Other;
     }
 
     private static SatnogsDbTransmitter? FindTransmitter(SatnogsDbSatellite? sat, string? uuid)

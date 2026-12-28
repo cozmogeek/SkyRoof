@@ -13,9 +13,11 @@ namespace SkyRoof
     private readonly FlowLayoutPanel scaleRow = new();
     private readonly FlowLayoutPanel filterRow = new();
     private readonly Label statusLabel = new();
+    private readonly ComboBox graphCombo = new();
     private readonly ComboBox scaleCombo = new();
     private readonly NumericUpDown minBox = new();
     private readonly NumericUpDown maxBox = new();
+    private readonly Label graphLabel = new();
     private readonly Label scaleLabel = new();
     private readonly Label minLabel = new();
     private readonly Label maxLabel = new();
@@ -26,15 +28,19 @@ namespace SkyRoof
     private readonly Label packetsLabel = new();
     private readonly Label angleLabel = new();
     private readonly Label angleDegLabel = new();
-    private List<(double AzimuthDeg, double ElevationDeg, double SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg)> sourcePoints = new();
-    private List<(DateTime Utc, double AzimuthDeg, double ElevationDeg, double? SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg)> sourcePassPoints = new();
+    private List<(double AzimuthDeg, double ElevationDeg, double SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg, TelemetryHeatmapBand Band)> sourcePoints = new();
+    private List<(DateTime Utc, double AzimuthDeg, double ElevationDeg, double? SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg, TelemetryHeatmapBand Band)> sourcePassPoints = new();
     private List<(double AzimuthDeg, double ElevationDeg, double SnrDb)> points = new();
     private List<(DateTime Utc, double AzimuthDeg, double ElevationDeg, double? SnrDb)> passPoints = new();
+    private List<(double PhiDeg, double ThetaDeg, double SnrDb, TelemetryHeatmapBand Band)> antennaPoints = new();
+    private List<(DateTime Utc, double PhiDeg, double ThetaDeg, double? SnrDb, TelemetryHeatmapBand Band)> antennaPassPoints = new();
     private string passTitle = "";
     private int visibleFrames;
     private int missingSky;
     private int missingSnr;
+    private int missingRotator;
     private Bitmap? heatmap;
+    private readonly Dictionary<(TelemetryHeatmapBand Band, bool Rear), Bitmap> antennaHeatmaps = new();
     private int packetCount;
     private int skippedCount;
     private bool passMode;
@@ -51,8 +57,8 @@ namespace SkyRoof
       StartPosition = FormStartPosition.CenterParent;
       ShowInTaskbar = false;
       MinimizeBox = false;
-      MinimumSize = new Size(640, 520);
-      ClientSize = new Size(780, 700);
+      MinimumSize = new Size(720, 560);
+      ClientSize = new Size(980, 760);
       Font = new Font("Segoe UI", 9F);
       AutoScaleDimensions = new SizeF(7F, 15F);
       AutoScaleMode = AutoScaleMode.Font;
@@ -85,7 +91,8 @@ namespace SkyRoof
         label.Anchor = AnchorStyles.Left;
       }
 
-      StyleOptionLabel(scaleLabel, "Scale", new Padding(0, 6, 8, 0));
+      StyleOptionLabel(graphLabel, "Graph", new Padding(0, 6, 8, 0));
+      StyleOptionLabel(scaleLabel, "Scale", new Padding(16, 6, 8, 0));
       StyleOptionLabel(minLabel, "Min", new Padding(16, 6, 8, 0));
       StyleOptionLabel(minDbLabel, "dB", new Padding(4, 6, 0, 0));
       StyleOptionLabel(maxLabel, "Max", new Padding(16, 6, 8, 0));
@@ -93,6 +100,12 @@ namespace SkyRoof
       StyleOptionLabel(packetsLabel, "Packets", new Padding(0, 6, 8, 0));
       StyleOptionLabel(angleLabel, "Angle", new Padding(16, 6, 8, 0));
       StyleOptionLabel(angleDegLabel, "°", new Padding(4, 6, 0, 0));
+
+      graphCombo.DropDownStyle = ComboBoxStyle.DropDownList;
+      graphCombo.Items.AddRange(["Sky SNR", "Antenna-relative SNR"]);
+      graphCombo.Width = 200;
+      graphCombo.Margin = new Padding(0, 2, 0, 2);
+      graphCombo.SelectedIndexChanged += (_, _) => GraphChanged();
 
       scaleCombo.DropDownStyle = ComboBoxStyle.DropDownList;
       scaleCombo.Items.AddRange(["Fixed", "Percentile", "Full range"]);
@@ -130,7 +143,7 @@ namespace SkyRoof
       angleBox.ValueChanged += (_, _) => PacketFilterChanged();
 
       scaleRow.Controls.AddRange([
-        scaleLabel, scaleCombo, minLabel, minBox, minDbLabel, maxLabel, maxBox, maxDbLabel
+        graphLabel, graphCombo, scaleLabel, scaleCombo, minLabel, minBox, minDbLabel, maxLabel, maxBox, maxDbLabel
       ]);
       filterRow.Controls.AddRange([
         packetsLabel, filterCombo, angleLabel, angleBox, angleDegLabel
@@ -140,7 +153,7 @@ namespace SkyRoof
       UpdateFilterItems();
 
       statusLabel.Dock = DockStyle.Bottom;
-      statusLabel.Height = 64;
+      statusLabel.Height = 88;
       statusLabel.Padding = new Padding(8, 6, 8, 6);
       statusLabel.TextAlign = ContentAlignment.MiddleLeft;
 
@@ -156,11 +169,14 @@ namespace SkyRoof
       LoadScaleOptions();
     }
 
+    private bool AntennaMode => settings.Telemetry.HeatmapGraph == TelemetryHeatmapGraph.AntennaRelative;
+
     private void LoadScaleOptions()
     {
       loadingOptions = true;
       try
       {
+        graphCombo.SelectedIndex = settings.Telemetry.HeatmapGraph == TelemetryHeatmapGraph.AntennaRelative ? 1 : 0;
         scaleCombo.SelectedIndex = settings.Telemetry.HeatmapScale switch
         {
           TelemetryHeatmapScale.Percentile => 1,
@@ -189,6 +205,7 @@ namespace SkyRoof
         };
         UpdateFixedInputs();
         UpdateFilterInputs();
+        UpdateWindowTitle();
       }
       finally { loadingOptions = false; }
     }
@@ -227,6 +244,28 @@ namespace SkyRoof
     private void UpdateFilterInputs()
     {
       angleBox.Enabled = filterCombo.SelectedIndex is 3 or 4;
+    }
+
+    private void UpdateWindowTitle()
+    {
+      if (passMode)
+        Text = AntennaMode ? "Pass Antenna-relative SNR" : "Pass Sky Map";
+      else
+        Text = AntennaMode ? "Antenna-relative SNR" : "Telemetry Sky Map";
+    }
+
+    private void GraphChanged()
+    {
+      if (loadingOptions) return;
+      settings.Telemetry.HeatmapGraph = graphCombo.SelectedIndex == 1
+        ? TelemetryHeatmapGraph.AntennaRelative
+        : TelemetryHeatmapGraph.Sky;
+      RunBusy(() =>
+      {
+        settings.SaveToFile();
+        UpdateWindowTitle();
+        RebuildPlot();
+      });
     }
 
     private void ScaleOptionsChanged()
@@ -316,11 +355,10 @@ namespace SkyRoof
     }
 
     public void ShowPoints(
-      IReadOnlyList<(double AzimuthDeg, double ElevationDeg, double SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg)> skyPoints,
+      IReadOnlyList<(double AzimuthDeg, double ElevationDeg, double SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg, TelemetryHeatmapBand Band)> skyPoints,
       int visibleFrames, int missingSky, int missingSnr)
     {
       passMode = false;
-      Text = "Telemetry Sky Map";
       sourcePoints = skyPoints.ToList();
       sourcePassPoints.Clear();
       this.visibleFrames = visibleFrames;
@@ -334,11 +372,10 @@ namespace SkyRoof
     }
 
     public void ShowPassTrack(string passTitle,
-      IReadOnlyList<(DateTime Utc, double AzimuthDeg, double ElevationDeg, double? SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg)> skyPoints,
+      IReadOnlyList<(DateTime Utc, double AzimuthDeg, double ElevationDeg, double? SnrDb, bool RotatorTracked, double? RotatorAzimuthDeg, double? RotatorElevationDeg, TelemetryHeatmapBand Band)> skyPoints,
       int missingSky)
     {
       passMode = true;
-      Text = "Pass Sky Map";
       this.passTitle = passTitle;
       sourcePassPoints = skyPoints.ToList();
       sourcePoints.Clear();
@@ -352,6 +389,17 @@ namespace SkyRoof
 
     private void RebuildPlot()
     {
+      missingRotator = 0;
+      if (AntennaMode) RebuildAntennaPlot();
+      else RebuildSkyPlot();
+      drawPanel.Invalidate();
+    }
+
+    private void RebuildSkyPlot()
+    {
+      antennaPoints.Clear();
+      antennaPassPoints.Clear();
+      ClearAntennaHeatmaps();
       if (passMode)
       {
         passPoints = sourcePassPoints
@@ -395,7 +443,96 @@ namespace SkyRoof
             (FilterIsAll() && missingSnr > 0 ? $"; {missingSnr} had no SNR" : "") +
             $". {visibleFrames} frames are in the current view.";
       }
-      drawPanel.Invalidate();
+    }
+
+    private void RebuildAntennaPlot()
+    {
+      points.Clear();
+      passPoints.Clear();
+      heatmap?.Dispose();
+      heatmap = null;
+      ClearAntennaHeatmaps();
+
+      if (passMode)
+      {
+        antennaPassPoints = new();
+        foreach (var p in sourcePassPoints)
+        {
+          if (!PacketMatches(p.RotatorTracked, p.AzimuthDeg, p.ElevationDeg, p.RotatorAzimuthDeg, p.RotatorElevationDeg))
+            continue;
+          if (!TryAntennaAngles(p.AzimuthDeg, p.ElevationDeg, p.RotatorAzimuthDeg, p.RotatorElevationDeg,
+                out double theta, out double phi))
+          {
+            missingRotator++;
+            continue;
+          }
+          antennaPassPoints.Add((p.Utc, phi, theta, p.SnrDb, p.Band));
+        }
+        antennaPoints.Clear();
+        packetCount = antennaPassPoints.Count;
+        skippedCount = missingSky;
+        ApplyScale();
+        int shownMissingSnr = antennaPassPoints.Count(p => p.SnrDb == null);
+        statusLabel.Text = packetCount == 0
+          ? $"{passTitle}: no {FilterNoun()} in this pass have a saved sky position and antenna pointing."
+          : $"{passTitle}: {packetCount} {FilterNoun()} in antenna coordinates, colored by SNR" +
+            SnrRangeText() +
+            ". Front is 0–90° off boresight; rear is 90–180°. 2 m and 70 cm are drawn separately. Arrows show the direction of travel." +
+            (skippedCount > 0 && FilterIsAll() ? $" {skippedCount} frames had no sky position." : "") +
+            (missingRotator > 0 ? $" {missingRotator} packets had no antenna pointing." : "") +
+            (shownMissingSnr > 0 ? $" {shownMissingSnr} packets had no SNR." : "");
+      }
+      else
+      {
+        antennaPoints = new();
+        foreach (var p in sourcePoints)
+        {
+          if (!PacketMatches(p.RotatorTracked, p.AzimuthDeg, p.ElevationDeg, p.RotatorAzimuthDeg, p.RotatorElevationDeg))
+            continue;
+          if (!TryAntennaAngles(p.AzimuthDeg, p.ElevationDeg, p.RotatorAzimuthDeg, p.RotatorElevationDeg,
+                out double theta, out double phi))
+          {
+            missingRotator++;
+            continue;
+          }
+          antennaPoints.Add((phi, theta, p.SnrDb, p.Band));
+        }
+        antennaPassPoints.Clear();
+        packetCount = antennaPoints.Count;
+        skippedCount = missingSky;
+        ApplyScale();
+        foreach (var band in AntennaBands())
+        {
+          antennaHeatmaps[(band, false)] = BuildAntennaHeatmap(antennaPoints, band, rear: false);
+          antennaHeatmaps[(band, true)] = BuildAntennaHeatmap(antennaPoints, band, rear: true);
+        }
+        statusLabel.Text = packetCount == 0
+          ? EmptyAntennaMessage()
+          : $"{packetCount} successful {FilterNoun()} in antenna coordinates, colored by SNR" +
+            SnrRangeText() +
+            ". Front maps cover 0–90° off boresight; rear maps cover 90–180°. 2 m and 70 cm are drawn separately" +
+            (FilterIsAll() && missingSky > 0 ? $"; {missingSky} visible frames had no sky position" : "") +
+            (FilterIsAll() && missingSnr > 0 ? $"; {missingSnr} had no SNR" : "") +
+            (missingRotator > 0 ? $"; {missingRotator} had no antenna pointing" : "") +
+            $". {visibleFrames} frames are in the current view.";
+      }
+    }
+
+    private string EmptyAntennaMessage()
+    {
+      if (!FilterIsAll())
+        return $"No {FilterNoun()} in the current view have a saved sky position, antenna pointing, and SNR.";
+      if (visibleFrames == 0)
+        return "No frames are in the current view.";
+      if (missingRotator > 0 && missingSky == 0 && missingSnr == 0)
+        return "Successful frames in this view have no saved antenna pointing.";
+      return EmptySkyMessage(visibleFrames, missingSky, missingSnr);
+    }
+
+    private void ClearAntennaHeatmaps()
+    {
+      foreach (var bmp in antennaHeatmaps.Values) bmp.Dispose();
+      antennaHeatmaps.Clear();
     }
 
     private bool FilterIsAll() => settings.Telemetry.HeatmapPacketFilter == TelemetryHeatmapPacketFilter.All;
@@ -423,13 +560,44 @@ namespace SkyRoof
 
     private static double? OffAxisDeg(double satAz, double satEl, double? rotAz, double? rotEl)
     {
-      if (rotAz is not double antennaAz || rotEl is not double antennaEl) return null;
+      if (!TryAntennaAngles(satAz, satEl, rotAz, rotEl, out double theta, out _)) return null;
+      return theta;
+    }
+
+    // satellite az/el as a unit vector, rotated into the antenna frame: Forward along the boom,
+    // Right horizontal, Up perpendicular to the boom. θ is the off-boresight angle, φ the roll around it
+    private static bool TryAntennaAngles(
+      double satAz, double satEl, double? rotAz, double? rotEl, out double thetaDeg, out double phiDeg)
+    {
+      thetaDeg = 0;
+      phiDeg = 0;
+      if (rotAz is not double antennaAz || rotEl is not double antennaEl) return false;
+
       double az1 = satAz * Math.PI / 180;
       double el1 = satEl * Math.PI / 180;
+      double sx = Math.Cos(el1) * Math.Sin(az1);
+      double sy = Math.Cos(el1) * Math.Cos(az1);
+      double sz = Math.Sin(el1);
+
       double az2 = antennaAz * Math.PI / 180;
       double el2 = antennaEl * Math.PI / 180;
-      double cos = Math.Sin(el1) * Math.Sin(el2) + Math.Cos(el1) * Math.Cos(el2) * Math.Cos(az1 - az2);
-      return Math.Acos(Math.Clamp(cos, -1, 1)) * 180 / Math.PI;
+      double fx = Math.Cos(el2) * Math.Sin(az2);
+      double fy = Math.Cos(el2) * Math.Cos(az2);
+      double fz = Math.Sin(el2);
+      double rx = Math.Cos(az2);
+      double ry = -Math.Sin(az2);
+      double rz = 0;
+      double ux = ry * fz - rz * fy;
+      double uy = rz * fx - rx * fz;
+      double uz = rx * fy - ry * fx;
+
+      double forward = sx * fx + sy * fy + sz * fz;
+      double right = sx * rx + sy * ry + sz * rz;
+      double up = sx * ux + sy * uy + sz * uz;
+      thetaDeg = Math.Atan2(Math.Sqrt(right * right + up * up), forward) * 180 / Math.PI;
+      phiDeg = Math.Atan2(right, up) * 180 / Math.PI;
+      if (phiDeg < 0) phiDeg += 360;
+      return true;
     }
 
     private static string EmptySkyMessage(int visibleFrames, int missingSky, int missingSnr)
@@ -466,9 +634,13 @@ namespace SkyRoof
       if (scaleMax <= scaleMin) scaleMax = scaleMin + 0.1;
     }
 
-    private List<double> CurrentSnrs() => passMode
-      ? passPoints.Where(p => p.SnrDb is double).Select(p => p.SnrDb!.Value).OrderBy(v => v).ToList()
-      : points.Select(p => p.SnrDb).OrderBy(v => v).ToList();
+    private List<double> CurrentSnrs() => AntennaMode
+      ? (passMode
+        ? antennaPassPoints.Where(p => p.SnrDb is double).Select(p => p.SnrDb!.Value).OrderBy(v => v).ToList()
+        : antennaPoints.Select(p => p.SnrDb).OrderBy(v => v).ToList())
+      : (passMode
+        ? passPoints.Where(p => p.SnrDb is double).Select(p => p.SnrDb!.Value).OrderBy(v => v).ToList()
+        : points.Select(p => p.SnrDb).OrderBy(v => v).ToList());
 
     private static double Percentile(List<double> sorted, double percentile)
     {
@@ -498,7 +670,11 @@ namespace SkyRoof
 
     protected override void Dispose(bool disposing)
     {
-      if (disposing) heatmap?.Dispose();
+      if (disposing)
+      {
+        heatmap?.Dispose();
+        ClearAntennaHeatmaps();
+      }
       base.Dispose(disposing);
     }
 
@@ -507,7 +683,12 @@ namespace SkyRoof
       var g = e.Graphics;
       g.SmoothingMode = SmoothingMode.AntiAlias;
       g.Clear(drawPanel.BackColor);
+      if (AntennaMode) DrawAntennaMaps(g);
+      else DrawSkyMap(g);
+    }
 
+    private void DrawSkyMap(Graphics g)
+    {
       var sizeN = g.MeasureString("N", Font);
       var legendLabel = g.MeasureString($"{scaleMax:F1} dB", Font);
       float legendBar = 28;
@@ -545,7 +726,8 @@ namespace SkyRoof
       {
         DrawSkyGrid();
         g.SetClip(disk);
-        DrawPassPackets(g, center, radius);
+        DrawPassPackets(g, center, radius, passPoints.Select(p =>
+          (SkyToXY(center, radius, p.AzimuthDeg, p.ElevationDeg), p.SnrDb)).ToList());
         g.ResetClip();
       }
       else
@@ -569,14 +751,121 @@ namespace SkyRoof
       DrawLegend(g, legendX + (legendWidth - legendBar) / 2, center.Y - radius, legendBar, radius * 2, legendX, legendWidth);
     }
 
-    private void DrawPassPackets(Graphics g, PointF center, float radius)
+    private void DrawAntennaMaps(Graphics g)
     {
-      if (passPoints.Count == 0) return;
+      var bands = AntennaBands();
+      var upSize = g.MeasureString("Up", Font);
+      float sideLabel = Math.Max(
+        Math.Max(g.MeasureString("Right", Font).Width, g.MeasureString("Left", Font).Width),
+        Math.Max(g.MeasureString("Down", Font).Width, upSize.Width));
+      var legendLabel = g.MeasureString($"{scaleMax:F1} dB", Font);
+      float legendBar = 28;
+      float legendWidth = Math.Max(legendBar,
+        Math.Max(legendLabel.Width, g.MeasureString($"{scaleMin:F1} dB", Font).Width));
+      float pad = 16;
+      float bandLabelWidth = Math.Max(g.MeasureString("70 cm", Font).Width, g.MeasureString("Unknown band", Font).Width) + 8;
+      float titleBand = g.MeasureString("Front 0–90°", Font).Height + 6;
+      float labelBand = upSize.Height + 6;
+      float cellW = (drawPanel.Width - legendWidth - pad * 3 - bandLabelWidth) / 2f;
+      float cellH = (drawPanel.Height - pad * 2) / Math.Max(1, bands.Count);
+      float radius = Math.Min(
+        (cellW - sideLabel * 2 - 8) / 2f,
+        (cellH - titleBand - labelBand * 2) / 2f);
+      if (radius < 16) return;
 
-      var xy = new PointF[passPoints.Count];
-      for (int i = 0; i < passPoints.Count; i++)
-        xy[i] = SkyToXY(center, radius, passPoints[i].AzimuthDeg, passPoints[i].ElevationDeg);
+      using var labelBrush = new SolidBrush(Color.FromArgb(210, 220, 230));
+      using var ringPen = new Pen(Color.FromArgb(160, 190, 210), 1);
+      using var sky = new SolidBrush(Color.FromArgb(16, 22, 38));
 
+      for (int row = 0; row < bands.Count; row++)
+      {
+        var band = bands[row];
+        float rowTop = pad + row * cellH;
+        g.DrawString(BandLabel(band), Font, labelBrush, pad, rowTop + cellH / 2f - upSize.Height / 2f);
+
+        for (int col = 0; col < 2; col++)
+        {
+          bool rear = col == 1;
+          float cellLeft = pad + bandLabelWidth + col * cellW;
+          var center = new PointF(
+            cellLeft + cellW / 2f,
+            rowTop + titleBand + labelBand + radius);
+          var disk = new RectangleF(center.X - radius, center.Y - radius, radius * 2, radius * 2);
+          string title = rear ? "Rear 90–180°" : "Front 0–90°";
+          var titleSize = g.MeasureString(title, Font);
+          g.DrawString(title, Font, labelBrush, center.X - titleSize.Width / 2, rowTop + 2);
+
+          g.FillEllipse(sky, disk);
+          if (!passMode && antennaHeatmaps.TryGetValue((band, rear), out var bmp))
+          {
+            g.SetClip(disk);
+            g.DrawImage(bmp, disk);
+            g.ResetClip();
+          }
+
+          g.DrawEllipse(ringPen, disk);
+          for (int step = 30; step <= 60; step += 30)
+          {
+            float r = radius * (1 - step / 90f);
+            g.DrawEllipse(ringPen, center.X - r, center.Y - r, r * 2, r * 2);
+          }
+          g.DrawLine(ringPen, center.X - radius, center.Y, center.X + radius, center.Y);
+          g.DrawLine(ringPen, center.X, center.Y - radius, center.X, center.Y + radius);
+
+          if (passMode)
+          {
+            g.SetClip(disk);
+            DrawAntennaPassPackets(g, center, radius, band, rear);
+            g.ResetClip();
+          }
+
+          g.DrawString("Up", Font, labelBrush, center.X - upSize.Width / 2, center.Y - radius - upSize.Height - 2);
+          var downSize = g.MeasureString("Down", Font);
+          g.DrawString("Down", Font, labelBrush, center.X - downSize.Width / 2, center.Y + radius + 2);
+          var rightSize = g.MeasureString("Right", Font);
+          g.DrawString("Right", Font, labelBrush, center.X + radius + 4, center.Y - rightSize.Height / 2);
+          var leftSize = g.MeasureString("Left", Font);
+          g.DrawString("Left", Font, labelBrush, center.X - radius - leftSize.Width - 4, center.Y - leftSize.Height / 2);
+        }
+      }
+
+      float legendX = drawPanel.Width - legendWidth - pad;
+      float legendH = Math.Min(drawPanel.Height - pad * 2 - labelBand * 2, Math.Max(80, radius * 2));
+      float legendY = (drawPanel.Height - legendH) / 2f;
+      DrawLegend(g, legendX + (legendWidth - legendBar) / 2, legendY, legendBar, legendH, legendX, legendWidth);
+    }
+
+    private List<TelemetryHeatmapBand> AntennaBands()
+    {
+      var present = passMode
+        ? antennaPassPoints.Select(p => p.Band).ToHashSet()
+        : antennaPoints.Select(p => p.Band).ToHashSet();
+      var bands = new List<TelemetryHeatmapBand>
+      {
+        TelemetryHeatmapBand.TwoMeter,
+        TelemetryHeatmapBand.SeventyCm
+      };
+      if (present.Contains(TelemetryHeatmapBand.Other)) bands.Add(TelemetryHeatmapBand.Other);
+      if (present.Contains(TelemetryHeatmapBand.Unknown)) bands.Add(TelemetryHeatmapBand.Unknown);
+      return bands;
+    }
+
+    private static string BandLabel(TelemetryHeatmapBand band) => band switch
+    {
+      TelemetryHeatmapBand.TwoMeter => "2 m",
+      TelemetryHeatmapBand.SeventyCm => "70 cm",
+      TelemetryHeatmapBand.Other => "Other",
+      _ => "Unknown band"
+    };
+
+    private static bool InHemisphere(double thetaDeg, bool rear) => rear ? thetaDeg > 90 : thetaDeg <= 90;
+
+    private void DrawPassPackets(Graphics g, PointF center, float radius,
+      List<(PointF Xy, double? SnrDb)> plotted)
+    {
+      if (plotted.Count == 0) return;
+
+      var xy = plotted.Select(p => p.Xy).ToArray();
       float dot = Math.Max(9f, radius / 28f);
 
       if (xy.Length > 1)
@@ -588,16 +877,64 @@ namespace SkyRoof
 
       DrawPassMarker(g, xy[0], Color.Lime, "start", dot);
       if (xy.Length > 1) DrawPassMarker(g, xy[^1], Color.OrangeRed, "end", dot);
+      DrawPassDots(g, plotted, dot);
+    }
 
-      using var outline = new Pen(Color.FromArgb(220, 8, 10, 16), 1.2f);
-      for (int i = 0; i < xy.Length; i++)
+    private void DrawAntennaPassPackets(Graphics g, PointF center, float radius,
+      TelemetryHeatmapBand band, bool rear)
+    {
+      var bandPoints = antennaPassPoints.Where(p => p.Band == band).ToList();
+      if (bandPoints.Count == 0) return;
+
+      float dot = Math.Max(9f, radius / 28f);
+      using var track = new Pen(Color.FromArgb(90, 220, 230, 240), 1.2f);
+      var segment = new List<PointF>();
+      void FlushSegment()
       {
-        Color color = passPoints[i].SnrDb is double snr
+        if (segment.Count > 1)
+        {
+          var xy = segment.ToArray();
+          g.DrawLines(track, xy);
+          DrawTrackArrows(g, xy, dot);
+        }
+        segment.Clear();
+      }
+
+      var plotted = new List<(PointF Xy, double? SnrDb)>();
+      foreach (var point in bandPoints)
+      {
+        if (!InHemisphere(point.ThetaDeg, rear))
+        {
+          FlushSegment();
+          continue;
+        }
+        var xy = AntennaToXY(center, radius, point.ThetaDeg, point.PhiDeg, rear);
+        segment.Add(xy);
+        plotted.Add((xy, point.SnrDb));
+      }
+      FlushSegment();
+      if (plotted.Count == 0) return;
+
+      if (InHemisphere(bandPoints[0].ThetaDeg, rear))
+        DrawPassMarker(g, AntennaToXY(center, radius, bandPoints[0].ThetaDeg, bandPoints[0].PhiDeg, rear),
+          Color.Lime, "start", dot);
+      if (bandPoints.Count > 1 && InHemisphere(bandPoints[^1].ThetaDeg, rear))
+        DrawPassMarker(g, AntennaToXY(center, radius, bandPoints[^1].ThetaDeg, bandPoints[^1].PhiDeg, rear),
+          Color.OrangeRed, "end", dot);
+      DrawPassDots(g, plotted, dot);
+    }
+
+    private void DrawPassDots(Graphics g, List<(PointF Xy, double? SnrDb)> plotted, float dot)
+    {
+      using var outline = new Pen(Color.FromArgb(220, 8, 10, 16), 1.2f);
+      for (int i = 0; i < plotted.Count; i++)
+      {
+        Color color = plotted[i].SnrDb is double snr
           ? Color.FromArgb(255, HeatColor(SnrT(snr)))
           : Color.FromArgb(255, 160, 160, 160);
         using var brush = new SolidBrush(color);
-        g.FillEllipse(brush, xy[i].X - dot / 2, xy[i].Y - dot / 2, dot, dot);
-        g.DrawEllipse(outline, xy[i].X - dot / 2, xy[i].Y - dot / 2, dot, dot);
+        g.FillEllipse(brush, plotted[i].Xy.X - dot / 2, plotted[i].Xy.Y - dot / 2, dot, dot);
+        g.DrawEllipse(outline, plotted[i].Xy.X - dot / 2, plotted[i].Xy.Y - dot / 2, dot, dot);
       }
     }
 
@@ -644,6 +981,14 @@ namespace SkyRoof
         center.Y - (float)(radius * ro * Math.Sin(phi)));
     }
 
+    // φ = 0 is Up, φ = 90° is Right. Front maps put boresight at the center; rear maps put the
+    // back axis at the center so the rear pattern is not stretched around the rim
+    private static PointF AntennaToXY(PointF center, float radius, double thetaDeg, double phiDeg, bool rear)
+    {
+      double mappedEl = rear ? thetaDeg - 90 : 90 - thetaDeg;
+      return SkyToXY(center, radius, phiDeg, mappedEl);
+    }
+
     private void DrawLegend(Graphics g, float x, float y, float width, float height, float labelX, float labelWidth)
     {
       using var bmp = new Bitmap(1, 64);
@@ -678,6 +1023,22 @@ namespace SkyRoof
         counts[ia, ie]++;
       }
 
+      return RasterizeHeatmap(snrSum, counts);
+    }
+
+    private Bitmap BuildAntennaHeatmap(
+      List<(double PhiDeg, double ThetaDeg, double SnrDb, TelemetryHeatmapBand Band)> antennaPts,
+      TelemetryHeatmapBand band, bool rear)
+    {
+      var mapped = antennaPts
+        .Where(p => p.Band == band && InHemisphere(p.ThetaDeg, rear))
+        .Select(p => (AzimuthDeg: p.PhiDeg, ElevationDeg: rear ? p.ThetaDeg - 90 : 90 - p.ThetaDeg, p.SnrDb))
+        .ToList();
+      return BuildHeatmap(mapped);
+    }
+
+    private Bitmap RasterizeHeatmap(float[,] snrSum, float[,] counts)
+    {
       snrSum = Blur(snrSum);
       counts = Blur(counts);
 
