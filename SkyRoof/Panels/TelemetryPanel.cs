@@ -2070,7 +2070,8 @@ namespace SkyRoof
       var imageCheck = ImageAssemblerFactory.CheckImagePacket(
           snapshot.SignalParams, snapshot.Satellite?.norad_cat_id, frame)
         ?? Arica2ImageAssembler.Check(frame)
-        ?? MarinaImageAssembler.Check(frame);
+        ?? MarinaImageAssembler.Check(frame)
+        ?? KostkaImageAssembler.Check(frame);
       string nodeText = $"{ClockWidget.Stamp(DateTime.UtcNow, "HH:mm:ss")}  {frame.Length} bytes  {addr}" +
         DescribeFragmentOutcome(routing, imageCheck);
       var frameNode = new TreeNode(nodeText);
@@ -3409,6 +3410,8 @@ namespace SkyRoof
           ? Arica2ImageAssembler.Combine(receptions, info.PassProduct.ImageId, info.PassProduct.Source)
         : format == MarinaImageAssembler.Format
           ? MarinaImageAssembler.Combine(receptions, info.PassProduct.ImageId, info.PassProduct.Source)
+        : format == KostkaImageAssembler.Format
+          ? KostkaImageAssembler.Combine(receptions, info.PassProduct.ImageId, info.PassProduct.Source)
           : SsdvMerge.Build(receptions, format, info.PassProduct.Source);
     }
 

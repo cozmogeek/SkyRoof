@@ -28,7 +28,7 @@ is covered separately in [Receive SSTV Images](recevie_sstv.md).
 Some satellites send more than telemetry in their frames, and the panel reconstructs that too, with
 nothing extra to turn on:
 
-- **SSDV images** — still pictures sent as data, either as SSDV packets (HADES-SA, JY1SAT, AO-123), as raw
+- **SSDV images** — still pictures sent as data, either as SSDV packets (HADES-SA, JY1SAT, AO-123, KOSTKA), as raw
   JPEG fragments (the Geoscan fleet, Lobachevsky, and the Sputnix satellites), as the 100-byte JPEG
   packets sent by ARICA-2, or as the base64 IMG packets sent by Marina. See [Receive SSDV Images](receive_ssdv.md);
 - **Codec2 voice messages** — short recorded speech compressed to a few hundred bits per second and

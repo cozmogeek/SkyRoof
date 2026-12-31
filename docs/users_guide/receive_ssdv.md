@@ -17,7 +17,8 @@ Three families of image transport are supported:
 
 - **SSDV packets** — the amateur-satellite digital SSTV format, where each packet carries the image
   ID, its own position in the picture, and a checksum. Sent by **HADES-SA**, by
-  **JY1SAT (JO-97)**, and by **AO-123 (ASRTU-1)**.
+  **JY1SAT (JO-97)**, by **AO-123 (ASRTU-1)**, and by **KOSTKA**. KOSTKA shortens each packet to
+  196 bytes and sends it on the 9600 baud GFSK AX.25 downlink.
 
 - **Raw JPEG fragments** — the picture is sent as byte ranges of the JPEG file itself. Sent by the
   **Geoscan** fleet and **Lobachevsky**, and by the **Sputnix** satellites — **Luca**, **239Alferov**
@@ -138,7 +139,7 @@ combined picture keeps filling in on screen.
 
 A few limits are worth knowing:
 
-- It works for SSDV as **HADES-SA** and **AO-123** send it, where each packet carries its own checksum, for
+- It works for SSDV as **HADES-SA**, **AO-123** and **KOSTKA** send it, where each packet carries its own checksum, for
   **ARICA-2**, whose packets are numbered and protected by the AX.25 checksum, **Marina**, whose
   IMG packets are numbered the same way, and for the
   raw JPEG of the **Geoscan** fleet and **Lobachevsky**, where a reception that contradicts the ones

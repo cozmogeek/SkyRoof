@@ -48,12 +48,14 @@ namespace SkyRoof
       if (telemetry)
       {
         Pipeline = new StreamingPipeline(signalParams);
-        // ARICA-2 and Marina use private packet layouts the factory does not know.
+        // ARICA-2, Marina and KOSTKA use private packet layouts the factory does not know.
         // The factory answer stands for every other satellite.
         Images = Arica2ImageAssembler.Applies(noradId)
           ? new Arica2ImageAssembler()
           : MarinaImageAssembler.Applies(noradId)
             ? new MarinaImageAssembler()
+          : KostkaImageAssembler.Applies(noradId)
+            ? new KostkaImageAssembler()
             : ImageAssemblerFactory.Create(signalParams, noradId);
         // Unlike the image assembler this one binds a native library (codec2.dll) the moment it is built,
         // and throws if it is missing or unusable. That must not cost the pass its telemetry: voice is an
