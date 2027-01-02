@@ -288,7 +288,7 @@ namespace SkyRoof
 
       ctx.MonitoredSatellites.SelectList(list.Id);
       ctx.MonitoredPasses?.FullRebuild();
-      RefreshList();
+      RefreshList(preserveView: false);
       ctx.MonitoredSatellites.ApplyMonitoredTransmitterForSelectedSat(ctx);
     }
 
@@ -300,7 +300,7 @@ namespace SkyRoof
       ctx.MonitoredSatellites.CreateList(name);
       ctx.MonitoredPasses?.FullRebuild();
       RefreshPresetList();
-      RefreshList();
+      RefreshList(preserveView: false);
     }
 
     private void CopyListBtn_Click(object? sender, EventArgs e)
@@ -314,7 +314,7 @@ namespace SkyRoof
       ctx.MonitoredSatellites.CloneList(source, name);
       ctx.MonitoredPasses?.FullRebuild();
       RefreshPresetList();
-      RefreshList();
+      RefreshList(preserveView: false);
     }
 
     private void RenameListBtn_Click(object? sender, EventArgs e)
@@ -330,7 +330,9 @@ namespace SkyRoof
       RefreshPresetList();
     }
 
-    public void RefreshList()
+    public void RefreshList() => RefreshList(preserveView: true);
+
+    private void RefreshList(bool preserveView)
     {
       if (IsDisposed) return;
 
@@ -338,6 +340,10 @@ namespace SkyRoof
       HideTransmitterPopup();
       nextPassTimer.Stop();
       refreshingList = true;
+
+      int topIndex = preserveView ? GetListTopIndex() : 0;
+      string? selectedSatId = preserveView ? SelectedEntry()?.SatelliteId : null;
+
       listView.BeginUpdate();
       try
       {
@@ -386,6 +392,7 @@ namespace SkyRoof
 
       ResizeSatelliteColumnIfNeeded();
       UpdateNextPassCountdown();
+      RestoreListView(topIndex, selectedSatId);
     }
 
     public void ShowSelectedSatellite()
@@ -848,6 +855,50 @@ namespace SkyRoof
       return listView.SelectedItems[0].Tag as MonitoredSatelliteEntry;
     }
 
+    private int GetListTopIndex()
+    {
+      if (!listView.IsHandleCreated || listView.Items.Count == 0) return 0;
+      try
+      {
+        return listView.TopItem?.Index ?? 0;
+      }
+      catch (InvalidOperationException)
+      {
+        return 0;
+      }
+    }
+
+    private void RestoreListView(int topIndex, string? selectedSatId)
+    {
+      if (listView.Items.Count == 0) return;
+
+      if (selectedSatId != null)
+      {
+        foreach (ListViewItem item in listView.Items)
+        {
+          if (item.Tag is MonitoredSatelliteEntry entry && entry.SatelliteId == selectedSatId)
+          {
+            item.Selected = true;
+            item.Focused = true;
+            break;
+          }
+        }
+      }
+
+      if (!listView.IsHandleCreated) return;
+      int idx = Math.Max(0, Math.Min(topIndex, listView.Items.Count - 1));
+      listView.TopItem = listView.Items[idx];
+    }
+
+    private void SelectAndReveal(int index)
+    {
+      if (listView.Items.Count == 0) return;
+      var item = listView.Items[Math.Max(0, Math.Min(index, listView.Items.Count - 1))];
+      item.Selected = true;
+      item.Focused = true;
+      item.EnsureVisible();
+    }
+
     private bool IsUninterruptedRow(MonitoredSatelliteEntry entry, SatellitePass? pass)
     {
       return pass != null &&
@@ -876,8 +927,7 @@ namespace SkyRoof
       ctx.MonitoredSatellites.MoveEntry(idx, newIdx);
 
       RefreshList();
-      if (listView.Items.Count == 0) return;
-      listView.Items[Math.Max(0, Math.Min(newIdx, listView.Items.Count - 1))].Selected = true;
+      SelectAndReveal(newIdx);
     }
 
     private void RemoveSelected()
@@ -956,10 +1006,7 @@ namespace SkyRoof
 
       ctx.MonitoredSatellites.MoveEntry(srcIdIndex, dstIdIndex);
       RefreshList();
-
-      if (listView.Items.Count == 0) return;
-      int selectIdx = Math.Max(0, Math.Min(dst, listView.Items.Count - 1));
-      listView.Items[selectIdx].Selected = true;
+      SelectAndReveal(dst);
     }
 
     private static void ConfigureIconButton(Button btn, Image image, string toolTip)
